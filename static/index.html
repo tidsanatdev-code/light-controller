@@ -1258,7 +1258,7 @@
     }
     /* Match the fullscreen fader page: 8x2 as soon as 16 columns stop
        fitting the Desk panel, independent of the window width. */
-    @container (max-width: 1099px) {
+    @container (max-width: 1083px) {
       .desk-panel .faders-grid {
         grid-template-columns: repeat(8, minmax(48px, 1fr));
         grid-template-rows: repeat(2, minmax(200px, 1fr));
@@ -1355,6 +1355,7 @@
       min-height: 0;
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-auto-rows: max-content;
       gap: var(--gap);
       align-content: start;
       padding-right: 2px;
@@ -2033,7 +2034,7 @@
             <span id="livePill" class="live-pill is-offline">
               <span class="live-dot"></span>
               <span class="live-state">OFFLINE</span>
-              <span class="live-fps">30 FPS</span>
+              <span class="live-fps"></span>
             </span>
           </div>
           <div class="segmented" role="group" aria-label="Universe">
@@ -2426,6 +2427,7 @@
       ],
       fixtures: [],
       functions: [],
+      functions_version: 0,
       channels: {}
     };
 
@@ -2782,15 +2784,37 @@
           if (typeof msg.audio_enabled === "boolean" && msg.audio_enabled !== state.audio_enabled) {
             setAudioEnabled(msg.audio_enabled, !!state.audio_enabled, false);
           }
-          latestMeters.Bass = msg.bass;
-          latestMeters.Mid = msg.mid;
-          latestMeters.High = msg.high;
-          latestMeters.Beat = msg.beat;
+          // With audio off the meters are not driving anything; ignore any
+          // changing values so an idle tab does not request frames for them.
+          const audioOn = !!state.audio_enabled;
+          const meterBass = audioOn ? msg.bass : 0;
+          const meterMid = audioOn ? msg.mid : 0;
+          const meterHigh = audioOn ? msg.high : 0;
+          const meterBeat = audioOn ? msg.beat : 0;
+          const meterChanged = meterBass !== latestMeters.Bass
+            || meterMid !== latestMeters.Mid
+            || meterHigh !== latestMeters.High
+            || meterBeat !== latestMeters.Beat;
+          const channelsChanged = msg.channels ? !channelsEqual(msg.channels, state.channels) : false;
+          latestMeters.Bass = meterBass;
+          latestMeters.Mid = meterMid;
+          latestMeters.High = meterHigh;
+          latestMeters.Beat = meterBeat;
           if (msg.channels) {
             state.channels = msg.channels;
           }
+          if (meterChanged || channelsChanged) telemetryDirty = true;
           scheduleTelemetryApply();
-          if (JSON.stringify(msg.functions) !== JSON.stringify(state.functions)) {
+          if (typeof msg.functions_version === "number") {
+            if (msg.functions_version !== state.functions_version) {
+              state.functions_version = msg.functions_version;
+              if (Array.isArray(msg.functions)) {
+                state.functions = msg.functions;
+                scenesDirty = true;
+                if (activeTab === "scenes") renderScenes();
+              }
+            }
+          } else if (msg.functions && JSON.stringify(msg.functions) !== JSON.stringify(state.functions)) {
             state.functions = msg.functions;
             scenesDirty = true;
             if (activeTab === "scenes") renderScenes();
@@ -2861,24 +2885,41 @@
     }
 
     // Coalesce telemetry: store the latest values and apply to the DOM at most
-    // once per animation frame instead of once per WebSocket message.
+    // once per animation frame instead of once per WebSocket message. Idle
+    // tabs request no frame at all when nothing they show has changed.
     let telemetryRaf = 0;
+    let telemetryDirty = false;
     const latestMeters = { Bass: 0, Mid: 0, High: 0, Beat: 0 };
 
+    function channelsEqual(a, b) {
+      if (a === b) return true;
+      if (!a || !b) return false;
+      const aKeys = Object.keys(a);
+      if (aKeys.length !== Object.keys(b).length) return false;
+      for (const key of aKeys) {
+        if (a[key] !== b[key]) return false;
+      }
+      return true;
+    }
+
     function scheduleTelemetryApply() {
-      if (telemetryRaf || document.hidden) return;
+      if (telemetryRaf || document.hidden || !telemetryDirty) return;
       telemetryRaf = requestAnimationFrame(applyTelemetryFrame);
     }
 
     function applyTelemetryFrame() {
       telemetryRaf = 0;
       if (document.hidden) return;
+      telemetryDirty = false;
       const t0 = PERF_MODE ? performance.now() : 0;
       updateMeter("Bass", latestMeters.Bass);
       updateMeter("Mid", latestMeters.Mid);
       updateMeter("High", latestMeters.High);
       updateMeter("Beat", latestMeters.Beat);
       if (activeTab === "desk" || PAGE_FADERS_MODE) syncFadersRealtime();
+      // The continuous stage loop already redraws at its target rate; only a
+      // stopped loop needs a one-shot frame for new telemetry.
+      if (stageAllowed() && !stageRunning) requestStageDraw();
       if (PERF_MODE) {
         const ms = performance.now() - t0;
         perfStats.applies++;
@@ -2952,7 +2993,10 @@
         releaseAllFaderHolds();
         syncFadersRealtime(true);
       }
-      if (isEnabled !== !!wasEnabled) syncControlsFromState();
+      if (isEnabled !== !!wasEnabled) {
+        syncControlsFromState();
+        updateStageLoop();
+      }
     }
 
     function toggleAudio() {
@@ -3360,6 +3404,8 @@
     let stageStaticKey = "";
     let stageRaf = 0;
     let stageRunning = false;
+    let stageDirty = false;
+    let stageDemandUntil = 0;
     let stageLastDrawAt = 0;
     let stageCarryMs = 0;
     let stageDrawTimes = [];
@@ -3891,6 +3937,10 @@
       return !PAGE_FADERS_MODE && activeTab === "stage" && !document.hidden;
     }
 
+    function stageWantsFrames(now) {
+      return stageAllowed() && (!!state.audio_enabled || now < stageDemandUntil);
+    }
+
     function stageTick(now) {
       stageRaf = 0;
       if (!stageAllowed()) {
@@ -3908,26 +3958,38 @@
       stageLastTickAt = now;
 
       if (!stageView && !measureStage(true)) {
-        stageRaf = requestAnimationFrame(stageTick);
+        if (stageWantsFrames(now)) stageRaf = requestAnimationFrame(stageTick);
+        else stageRunning = false;
         return;
       }
 
-      const targetFps = typeof previewTargetFps === "function" ? previewTargetFps() : 30;
-      const interval = targetFps === "max" ? 0 : 1000 / Math.max(1, Number(targetFps) || 30);
-      const gate = frameGate(now, stageLastDrawAt, interval, stageCarryMs);
-      if (gate.draw) {
+      if (stageDirty) {
+        // A one-shot redraw from telemetry or an edit must not wait for the
+        // target-FPS gate.
         drawStageFrame(now);
-        stageLastDrawAt = gate.lastDrawAt;
-        stageCarryMs = gate.carry;
+        stageDirty = false;
+        stageLastDrawAt = now;
+        stageCarryMs = 0;
+      } else {
+        const targetFps = typeof previewTargetFps === "function" ? previewTargetFps() : 30;
+        const interval = targetFps === "max" ? 0 : 1000 / Math.max(1, Number(targetFps) || 30);
+        const gate = frameGate(now, stageLastDrawAt, interval, stageCarryMs);
+        if (gate.draw) {
+          drawStageFrame(now);
+          stageLastDrawAt = gate.lastDrawAt;
+          stageCarryMs = gate.carry;
+        }
       }
       if (typeof updatePreviewUi === "function") updatePreviewUi(now);
-      stageRaf = requestAnimationFrame(stageTick);
+      if (stageWantsFrames(now)) stageRaf = requestAnimationFrame(stageTick);
+      else stageRunning = false;
     }
 
     function startStageLoop() {
       if (!stageAllowed()) return;
       if (stageRaf || stageRunning) return;
       stageRunning = true;
+      stageDemandUntil = performance.now() + 600;
       stageLastDrawAt = 0;
       stageCarryMs = 0;
       stageDrawTimes = [];
@@ -3937,10 +3999,20 @@
       stageRaf = requestAnimationFrame(stageTick);
     }
 
+    function requestStageDraw() {
+      if (!stageAllowed()) return;
+      stageDirty = true;
+      stageDemandUntil = Math.max(stageDemandUntil, performance.now() + 600);
+      if (stageRaf || stageRunning) return;
+      startStageLoop();
+    }
+
     function stopStageLoop() {
       if (stageRaf) cancelAnimationFrame(stageRaf);
       stageRaf = 0;
       stageRunning = false;
+      stageDirty = false;
+      stageDemandUntil = 0;
       stageLastDrawAt = 0;
       stageCarryMs = 0;
       stageLastTickAt = 0;
@@ -3982,6 +4054,7 @@
           if (Math.hypot(vx - fxX, vy - fxY) < hitRadius) {
             draggingFixtureIdx = i;
             selectFixture(state.fixtures[i]);
+            requestStageDraw();
             canvas.setPointerCapture(e.pointerId);
             break;
           }
@@ -4019,6 +4092,7 @@
           const clampedX = maxX >= minX ? Math.max(minX, Math.min(maxX, vx)) : stageView.vw / 2;
           fx.x = Number((clampedX / stageView.vw).toFixed(3));
           if (trussChanged) invalidateStageStatic();
+          requestStageDraw();
         }
       });
 

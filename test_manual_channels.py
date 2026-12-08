@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import io
+import math
 import sys
+import tempfile
 import time
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
 from unittest import mock
 
 import app
@@ -839,17 +842,68 @@ class SendDeltaTests(unittest.IsolatedAsyncioTestCase):
             self.sent.append(message)
             return True
 
-    async def test_audio_channel_skips_one_level_updates(self) -> None:
+    async def test_audio_channel_skips_sub_delta_updates(self) -> None:
         bridge = self.ProbeBridge()
         app.state.manual_channels.pop((1, 100), None)
         try:
             await bridge.set_channels([(100, 10)])
             await bridge.set_channels([(100, 11)])
             await bridge.set_channels([(100, 12)])
+            bridge._last_send_at[100] = time.monotonic() - 0.1
+            await bridge.set_channels([(100, 13)])
         finally:
             app.state.channels.pop(100, None)
-        self.assertEqual(bridge.sent, ["CH|100|10", "CH|100|12"])
-        self.assertEqual(bridge.last_sent[100], 12)
+        self.assertEqual(bridge.sent, ["CH|100|10", "CH|100|13"])
+        self.assertEqual(bridge.last_sent[100], 13)
+
+    async def test_pacing_skips_early_change_until_due(self) -> None:
+        bridge = self.ProbeBridge()
+        app.state.manual_channels.pop((1, 100), None)
+        try:
+            await bridge.set_channels([(100, 10)])
+            await bridge.set_channels([(100, 20)])
+            self.assertEqual(bridge.sent, ["CH|100|10"])
+            bridge._last_send_at[100] = time.monotonic() - 0.1
+            await bridge.set_channels([(100, 20)])
+        finally:
+            app.state.channels.pop(100, None)
+        self.assertEqual(bridge.sent, ["CH|100|10", "CH|100|20"])
+
+    async def test_zero_and_full_are_always_sent(self) -> None:
+        bridge = self.ProbeBridge()
+        app.state.manual_channels.pop((1, 100), None)
+        try:
+            await bridge.set_channels([(100, 254)])
+            await bridge.set_channels([(100, 255)])
+            await bridge.set_channels([(100, 0)])
+        finally:
+            app.state.channels.pop(100, None)
+        self.assertEqual(bridge.sent, ["CH|100|254", "CH|100|255", "CH|100|0"])
+
+    async def test_settled_value_is_sent_exactly(self) -> None:
+        bridge = self.ProbeBridge()
+        app.state.manual_channels.pop((1, 100), None)
+        try:
+            await bridge.set_channels([(100, 10)])
+            await bridge.set_channels([(100, 11)])
+            self.assertEqual(bridge.sent, ["CH|100|10"])
+            # Pretend the value has been stable for longer than the settle time.
+            bridge._observed_at[100] = (11, time.monotonic() - 0.2)
+            await bridge.set_channels([(100, 11)])
+        finally:
+            app.state.channels.pop(100, None)
+        self.assertEqual(bridge.sent, ["CH|100|10", "CH|100|11"])
+
+    async def test_in_flight_send_skips_a_frame(self) -> None:
+        bridge = self.ProbeBridge()
+        app.state.manual_channels.pop((1, 100), None)
+        await bridge.send_lock.acquire()
+        try:
+            await bridge.set_channels([(100, 10)])
+        finally:
+            bridge.send_lock.release()
+            app.state.channels.pop(100, None)
+        self.assertEqual(bridge.sent, [])
 
     async def test_manual_channel_sends_every_level(self) -> None:
         bridge = self.ProbeBridge()
@@ -989,6 +1043,439 @@ class AdoptionGateTests(unittest.TestCase):
         self.assertFalse(app.adoption_allowed([], 255, 10.0, 10.5))
         self.assertTrue(app.adoption_allowed([], 255, 10.5, 10.5))
         self.assertTrue(app.adoption_allowed([], 255, 10.51, 10.5))
+
+
+class AudioBlackoutFlagTests(unittest.TestCase):
+    def test_blackout_pause_flag_is_cleared_by_any_other_off_or_on(self) -> None:
+        original_enabled = app.state.audio_enabled
+        original_flag = app.state.audio_paused_by_blackout
+        try:
+            app.state.set_audio_enabled(False, blackout=True)
+            self.assertTrue(app.state.audio_paused_by_blackout)
+            app.state.set_audio_enabled(False)
+            self.assertFalse(app.state.audio_paused_by_blackout)
+
+            app.state.set_audio_enabled(False, blackout=True)
+            app.state.set_audio_enabled(True)
+            self.assertFalse(app.state.audio_paused_by_blackout)
+            self.assertTrue(app.state.audio_enabled)
+        finally:
+            app.state.audio_enabled = original_enabled
+            app.state.audio_paused_by_blackout = original_flag
+
+
+class StaticFileLookupTests(unittest.TestCase):
+    def test_static_dir_wins_and_build_id_uses_it(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            static = root / "static"
+            static.mkdir()
+            (static / "index.html").write_text("static-index", encoding="utf-8")
+            (root / "index.html").write_text("root-index", encoding="utf-8")
+            (static / "sw.js").write_text("static-sw", encoding="utf-8")
+            (root / "sw.js").write_text("root-sw", encoding="utf-8")
+            with mock.patch.object(app, "BASE_DIR", root), mock.patch.object(
+                app, "STATIC_DIR", static
+            ):
+                self.assertEqual(app.dashboard_index_path(), static / "index.html")
+                self.assertEqual(app.static_file_path("sw.js"), static / "sw.js")
+                st = (static / "index.html").stat()
+                self.assertEqual(
+                    app.service_worker_build_id(),
+                    f"{st.st_mtime_ns}-{st.st_size}",
+                )
+
+    def test_root_fallback_for_index_and_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            static = root / "static"
+            static.mkdir()
+            (root / "index.html").write_text("root-index", encoding="utf-8")
+            (root / "sw.js").write_text("/* root __BUILD_ID__ */", encoding="utf-8")
+            with mock.patch.object(app, "BASE_DIR", root), mock.patch.object(
+                app, "STATIC_DIR", static
+            ):
+                self.assertEqual(app.dashboard_index_path(), root / "index.html")
+                self.assertEqual(app.static_file_path("sw.js"), root / "sw.js")
+                response = asyncio.run(app.serve_service_worker())
+                body = response.body.decode("utf-8")
+                self.assertEqual(response.media_type, "application/javascript")
+                self.assertEqual(response.headers["cache-control"], "no-cache")
+                self.assertEqual(response.headers["service-worker-allowed"], "/")
+                self.assertNotIn("__BUILD_ID__", body)
+                self.assertIn(app.service_worker_build_id(), body)
+
+    def test_missing_files_return_none(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            static = root / "static"
+            static.mkdir()
+            with mock.patch.object(app, "BASE_DIR", root), mock.patch.object(
+                app, "STATIC_DIR", static
+            ):
+                self.assertIsNone(app.dashboard_index_path())
+                self.assertIsNone(app.static_file_path("sw.js"))
+                self.assertEqual(app.service_worker_build_id(), "dev")
+
+
+class BlackoutRangeTests(unittest.TestCase):
+    def test_wash_above_64_extends_the_range(self) -> None:
+        fixtures = [{"universe": 1, "start_addr": 63, "mode": "DRGBW"}]
+        self.assertEqual(app.blackout_channel_count(1, fixtures, 64), 67)
+
+    def test_config_value_is_a_floor(self) -> None:
+        fixtures = [{"universe": 1, "start_addr": 1, "mode": "RGB"}]
+        self.assertEqual(app.blackout_channel_count(1, fixtures, 96), 96)
+
+    def test_universes_are_independent(self) -> None:
+        fixtures = [
+            {"universe": 1, "start_addr": 60, "mode": "RGB"},
+            {"universe": 2, "start_addr": 70, "mode": "MOVING"},
+        ]
+        self.assertEqual(app.blackout_channel_count(1, fixtures, 64), 64)
+        self.assertEqual(app.blackout_channel_count(2, fixtures, 64), 76)
+
+    def test_range_is_clamped_to_one_universe(self) -> None:
+        fixtures = [{"universe": 1, "start_addr": 510, "mode": "MOVING"}]
+        self.assertEqual(app.blackout_channel_count(1, fixtures, 64), 512)
+
+    def test_every_configured_fixture_channel_is_covered(self) -> None:
+        for mode, width in app.FIXTURE_CHANNEL_WIDTHS.items():
+            fixtures = [{"universe": 1, "start_addr": 63, "mode": mode}]
+            count = app.blackout_channel_count(1, fixtures, 64)
+            for channel in range(63, 63 + width):
+                self.assertLessEqual(channel, count)
+
+    def test_checked_in_config_is_covered(self) -> None:
+        fixtures = app.state.fixtures
+        for universe in (1, 2):
+            count = app.blackout_channel_count(universe, fixtures, 64)
+            self.assertGreaterEqual(count, 64)
+            for fx in fixtures:
+                if int(fx["universe"]) != universe:
+                    continue
+                highest = int(fx["start_addr"]) + app.fixture_channel_width(fx["mode"]) - 1
+                self.assertLessEqual(highest, count)
+
+
+class PollSpanAndRateTests(unittest.TestCase):
+    def test_span_is_64_plus_fixture_channels(self) -> None:
+        self.assertEqual(app.poll_channel_count(1, []), 64)
+        fixtures = [
+            {"universe": 1, "start_addr": 63, "mode": "DRGBW"},
+            {"universe": 2, "start_addr": 70, "mode": "MOVING"},
+        ]
+        self.assertEqual(app.poll_channel_count(1, fixtures), 67)
+        self.assertEqual(app.poll_channel_count(2, fixtures), 76)
+
+    def test_rate_follows_audio_state_and_env_override(self) -> None:
+        original_audio = app.state.audio_enabled
+        original_env = app.os.environ.pop("QLC_POLL_HZ", None)
+        try:
+            app.state.audio_enabled = True
+            self.assertEqual(app.qlc_poll_hz(), app.QLC_POLL_AUDIO_ON_HZ)
+            app.state.audio_enabled = False
+            self.assertEqual(app.qlc_poll_hz(), app.QLC_POLL_AUDIO_OFF_HZ)
+            app.os.environ["QLC_POLL_HZ"] = "7"
+            self.assertEqual(app.qlc_poll_hz(), 7.0)
+            app.os.environ["QLC_POLL_HZ"] = "0"
+            self.assertEqual(app.qlc_poll_hz(), 0.0)
+        finally:
+            app.state.audio_enabled = original_audio
+            if original_env is None:
+                app.os.environ.pop("QLC_POLL_HZ", None)
+            else:
+                app.os.environ["QLC_POLL_HZ"] = original_env
+
+
+class UnchangedReplyDetectorSkipTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unchanged_reply_skips_detector_unless_pending(self) -> None:
+        bridge = app.QlcBridge()
+        calls: list[tuple[int, float, float]] = []
+
+        def fake_adopt(universe: int, now: float, started: float = 0.0) -> None:
+            calls.append((universe, now, started))
+
+        bridge._maybe_adopt = fake_adopt  # type: ignore[method-assign]
+        message = "QLC+API|getChannelsValues|1|10||1|2|20||1"
+        try:
+            for _ in range(2):
+                bridge._poll_request = (1, 1, 2)
+                bridge._poll_future = asyncio.get_running_loop().create_future()
+                bridge._handle_channels_reply(message)
+            self.assertEqual(len(calls), 1, "unchanged reply rescanned the detector")
+            bridge._detector._candidates[1] = {1: (10, time.monotonic())}
+            bridge._poll_request = (1, 1, 2)
+            bridge._poll_future = asyncio.get_running_loop().create_future()
+            bridge._handle_channels_reply(message)
+            self.assertEqual(len(calls), 2, "pending candidate was skipped")
+        finally:
+            bridge._detector.reset()
+
+
+class TelemetryFunctionsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_functions_are_sent_only_after_the_version_changes(self) -> None:
+        payloads: list[dict] = []
+
+        async def fake_broadcast(payload: dict) -> None:
+            payloads.append(payload)
+
+        original_broadcast = app.ui_hub.broadcast
+        original_functions = app.state.functions
+        original_version = app.state.functions_version
+        try:
+            app.ui_hub.broadcast = fake_broadcast  # type: ignore[method-assign]
+            app.state.functions = [{"id": 1, "name": "one", "active": False}]
+            app.state.functions_version = 0
+            task = asyncio.create_task(app.telemetry_loop())
+            await asyncio.sleep(0.2)
+            before = len(payloads)
+            app.state.functions = [{"id": 1, "name": "one", "active": True}]
+            app.state.mark_functions_changed()
+            await asyncio.sleep(0.2)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        finally:
+            app.ui_hub.broadcast = original_broadcast  # type: ignore[method-assign]
+            app.state.functions = original_functions
+            app.state.functions_version = original_version
+
+        self.assertGreater(before, 0)
+        self.assertTrue(all("functions" not in p for p in payloads[:before]))
+        self.assertTrue(all(p["functions_version"] == 0 for p in payloads[:before]))
+        self.assertTrue(
+            any(p.get("functions") == [{"id": 1, "name": "one", "active": True}]
+                for p in payloads[before:])
+        )
+        self.assertTrue(all("functions_version" in p for p in payloads))
+
+
+class FunctionsVersionTests(unittest.TestCase):
+    def test_snapshot_carries_functions_version(self) -> None:
+        snapshot = app.get_full_snapshot()
+        self.assertEqual(snapshot["functions_version"], app.state.functions_version)
+
+    def test_status_change_bumps_version_once(self) -> None:
+        original = app.state.functions
+        original_version = app.state.functions_version
+        try:
+            app.state.functions = [{"id": 7, "name": "test", "active": False}]
+            app.qlc._handle_function_status(["FUNCTION", "7", "Running"])
+            self.assertTrue(app.state.functions[0]["active"])
+            bumped = app.state.functions_version
+            self.assertEqual(bumped, original_version + 1)
+            app.qlc._handle_function_status(["FUNCTION", "7", "Running"])
+            self.assertEqual(app.state.functions_version, bumped)
+        finally:
+            app.state.functions = original
+            app.state.functions_version = original_version
+
+
+class ReadbackSpanTests(unittest.TestCase):
+    def test_channels_beyond_the_poll_span_are_not_merged(self) -> None:
+        merged = app.merge_readback_channels(
+            {1: 10},
+            {1: bytearray([11, 22, 33])},
+            {1: 100.0},
+            100.1,
+            readback_count={1: 2},
+        )
+        self.assertEqual(merged, {1: 11, 2: 22})
+
+    def test_missing_span_means_no_fresh_channels(self) -> None:
+        merged = app.merge_readback_channels(
+            {1: 10},
+            {1: bytearray([11])},
+            {1: 100.0},
+            100.1,
+            readback_count={},
+        )
+        self.assertEqual(merged, {1: 10})
+
+
+class FixtureNormalizationTests(unittest.TestCase):
+    def test_start_address_never_spills_into_the_next_universe(self) -> None:
+        fixtures = app.normalize_fixtures(
+            [{"universe": 0, "start_addr": 512, "mode": "MOVING"}],
+            None,
+        )
+        self.assertEqual(len(fixtures), 1)
+        self.assertEqual(fixtures[0]["universe"], 1)
+        self.assertEqual(fixtures[0]["start_addr"], 512 - 7 + 1)
+
+    def test_non_finite_coordinates_fall_back_to_defaults(self) -> None:
+        fixtures = app.normalize_fixtures(
+            [{
+                "start_addr": 1,
+                "mode": "RGB",
+                "x": float("nan"),
+                "y": float("inf"),
+            }],
+            None,
+        )
+        self.assertTrue(math.isfinite(fixtures[0]["x"]))
+        self.assertTrue(math.isfinite(fixtures[0]["y"]))
+
+    def test_non_finite_truss_height_falls_back(self) -> None:
+        trusses = app.normalize_trusses([{"y": float("nan")}])
+        self.assertTrue(math.isfinite(trusses[0]["y"]))
+
+    def test_invalid_bands_fall_back_to_defaults(self) -> None:
+        self.assertEqual(
+            app.normalize_band([float("nan"), 100], (25.0, 150.0)),
+            (25.0, 100.0),
+        )
+        self.assertEqual(
+            app.normalize_band([200, 100], (25.0, 150.0)),
+            (25.0, 150.0),
+        )
+
+
+class FixtureReplacementTests(unittest.TestCase):
+    def test_removed_fixture_channels_are_pruned(self) -> None:
+        rig = object.__new__(app.RigState)
+        rig.fixtures = [{"universe": 1, "start_addr": 1, "mode": "RGB"}]
+        rig.manual_channels = {(1, 1): 99, (1, 2): 88}
+        rig.channels = {1: 10, 2: 20, 3: 30, 9: 90}
+        rig.replace_fixtures([{"universe": 1, "start_addr": 2, "mode": "RGB"}])
+        self.assertNotIn((1, 1), rig.manual_channels)
+        self.assertEqual(rig.manual_channels[(1, 2)], 88)
+        self.assertNotIn(1, rig.channels)
+        self.assertEqual(rig.channels[2], 20)
+        self.assertEqual(rig.channels[3], 30)
+        self.assertEqual(rig.channels[9], 90)
+
+    def test_channels_still_used_by_a_fixture_are_kept(self) -> None:
+        rig = object.__new__(app.RigState)
+        rig.fixtures = [{"universe": 1, "start_addr": 1, "mode": "RGB"}]
+        rig.manual_channels = {(1, 1): 99}
+        rig.channels = {1: 10}
+        rig.replace_fixtures([{"universe": 1, "start_addr": 1, "mode": "DRGBW"}])
+        self.assertEqual(rig.manual_channels[(1, 1)], 99)
+        self.assertEqual(rig.channels[1], 10)
+
+
+class BlackoutUniverseClampTests(unittest.TestCase):
+    def test_universe_is_clamped_to_the_supported_range(self) -> None:
+        self.assertEqual(app.clamp_universe(0), 1)
+        self.assertEqual(app.clamp_universe(1), 1)
+        self.assertEqual(app.clamp_universe(4), 4)
+        self.assertEqual(app.clamp_universe(99), 4)
+
+
+class ConfigExportSideEffectTests(unittest.TestCase):
+    def test_export_does_not_write_or_clear_the_error(self) -> None:
+        rig = app.RigState()
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            with mock.patch.object(app, "CONFIG_FILE", path):
+                rig.config_error = "previous failure"
+                rig.persist_runtime_to_config(write_to_disk=False)
+                self.assertFalse(path.exists())
+                self.assertEqual(rig.config_error, "previous failure")
+
+                rig.persist_runtime_to_config()
+                self.assertTrue(path.exists())
+                self.assertIsNone(rig.config_error)
+
+
+class SendFailureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_send_closes_socket_and_clears_link(self) -> None:
+        class FakeWs:
+            def __init__(self) -> None:
+                self.closed = asyncio.Event()
+
+            async def send(self, message: str) -> None:
+                raise RuntimeError("boom")
+
+            async def close(self) -> None:
+                self.closed.set()
+
+        bridge = app.QlcBridge()
+        fake = FakeWs()
+        bridge.ws = fake
+        original = app.state.qlc_connected
+        try:
+            app.state.qlc_connected = True
+            ok = await bridge.send_raw("test")
+            self.assertFalse(ok)
+            self.assertIsNone(bridge.ws)
+            self.assertFalse(app.state.qlc_connected)
+            await asyncio.sleep(0.01)
+            self.assertTrue(fake.closed.is_set())
+        finally:
+            app.state.qlc_connected = original
+
+    async def test_send_timeout_closes_socket(self) -> None:
+        class SlowWs:
+            def __init__(self) -> None:
+                self.closed = asyncio.Event()
+
+            async def send(self, message: str) -> None:
+                await asyncio.sleep(5)
+
+            async def close(self) -> None:
+                self.closed.set()
+
+        bridge = app.QlcBridge()
+        fake = SlowWs()
+        bridge.ws = fake
+        original = app.state.qlc_connected
+        try:
+            app.state.qlc_connected = True
+            with mock.patch.object(app, "QLC_SEND_TIMEOUT_SEC", 0.01):
+                ok = await bridge.send_raw("test")
+            self.assertFalse(ok)
+            await asyncio.sleep(0.01)
+            self.assertTrue(fake.closed.is_set())
+        finally:
+            app.state.qlc_connected = original
+
+
+class ApiBlackoutClampTests(unittest.IsolatedAsyncioTestCase):
+    async def test_blackout_targets_a_clamped_universe(self) -> None:
+        captured: list[list[tuple[int, int]]] = []
+
+        async def fake_set_channels(updates, force: bool = False) -> None:
+            captured.append(list(updates))
+
+        original_enabled = app.state.audio_enabled
+        original_flag = app.state.audio_paused_by_blackout
+        original_manual = dict(app.state.manual_channels)
+        try:
+            with mock.patch.object(app.qlc, "set_channels", fake_set_channels), \
+                    mock.patch.object(app.ui_hub, "broadcast", mock.AsyncMock()):
+                first = await app.api_blackout(0)
+                second = await app.api_blackout(99)
+            self.assertEqual(first["universe"], 1)
+            self.assertEqual(second["universe"], 4)
+            self.assertEqual(captured[0][0][0], 1)
+            self.assertEqual(captured[1][0][0], (4 - 1) * 512 + 1)
+            self.assertTrue(all(1 <= ch <= 2048 for batch in captured for ch, _ in batch))
+        finally:
+            app.state.audio_enabled = original_enabled
+            app.state.audio_paused_by_blackout = original_flag
+            app.state.manual_channels = original_manual
+
+
+class DashboardWsCleanupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bad_json_disconnects_the_client(self) -> None:
+        class FakeWs:
+            async def accept(self) -> None:
+                pass
+
+            async def send_text(self, text: str) -> None:
+                pass
+
+            async def receive_text(self) -> str:
+                return "not-json"
+
+        ws = FakeWs()
+        await app.dashboard_ws(ws)
+        self.assertNotIn(ws, app.ui_hub.clients)
 
 
 if __name__ == "__main__":

@@ -88,14 +88,16 @@ def configure_verbose_from_argv() -> None:
         VERBOSE = _read_verbose_env()
     os.environ["APP_VERBOSE"] = str(VERBOSE)
 
-# QLC+ Simple Desk read-back. The bridge polls 512 channels per active universe
-# so the UI can show values edited directly in QLC+ without giving the audio
-# engine a second source of truth.
+# QLC+ Simple Desk read-back. The bridge polls channels 1..64 plus any fixture
+# span per active universe so the UI can show values edited directly in QLC+
+# without giving the audio engine a second source of truth.
 QLC_POLL_DEFAULT_HZ = 10.0
+QLC_POLL_AUDIO_ON_HZ = 5.0
+QLC_POLL_AUDIO_OFF_HZ = 10.0
 QLC_POLL_MAX_HZ = 15.0
-QLC_POLL_COUNT = 512
 READBACK_FRESH_SEC = 0.6
 READBACK_POLL_TIMEOUT_SEC = 0.25
+POLL_FAIL_BACKOFF_SEC = 0.5
 SENT_HISTORY_SEC = 0.25
 ADOPT_VALUE_DELTA = 2
 ADOPT_MIN_GAP_SEC = 0.05
@@ -105,10 +107,18 @@ ADOPT_QLC_EDITS = True
 # poll can still see the QLC+ value instead of the next 45 Hz engine frame.
 QLC_HOLD_MIN_SEC = 0.5
 QLC_HOLD_POLLS = 3.0
-# Audio-driven channels skip one-level updates: edit detection already treats
+# Audio-driven channels skip small updates: edit detection already treats
 # +/-2 as the same value, and fewer CH messages keeps QLC+ Simple Desk
-# responsive. Manual fader channels always send exactly what the user set.
-AUDIO_SEND_MIN_DELTA = 2
+# responsive. A value that stops moving is sent exactly after a short settle,
+# so the final output still matches the engine. Manual fader channels always
+# send exactly what the user set.
+AUDIO_SEND_MIN_DELTA = max(1, int(os.environ.get("AUDIO_SEND_DELTA", "3")))
+AUDIO_SETTLE_SEC = 0.15
+# Absolute per-channel pacing: at most one CH write per 50 ms (20 Hz).
+# The DMX frame rate stays ~45 Hz and the latest value always wins.
+CH_SEND_MIN_INTERVAL_SEC = 0.05
+QLC_SEND_TIMEOUT_SEC = 0.5
+DMX_FRAME_SEC = 0.022
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "server": {"host": "127.0.0.1", "port": 8000, "open_browser": True},
@@ -217,10 +227,11 @@ def normalize_trusses(raw_trusses: list[Any] | None) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         default_y = round(min(0.62, 0.12 + idx * 0.15), 3)
+        y = finite_float(item.get("y", default_y), default_y)
         normalized.append({
             "id": str(item.get("id") or f"truss_{idx + 1}"),
             "label": str(item.get("label") or f"Row {idx + 1}"),
-            "y": max(0.08, min(0.64, float(item.get("y", default_y)))),
+            "y": max(0.08, min(0.64, y)),
         })
         if len(normalized) >= 5:
             break
@@ -240,16 +251,28 @@ def normalize_fixtures(raw_fixtures: list[Any], trusses: list[dict[str, Any]] | 
         default_x = round(0.15 + (0.70 * idx / max(1, total - 1)), 3) if total > 1 else 0.50
         tid = str(item.get("truss_id") or fallback_truss["id"])
         valid_tid = tid if tid in truss_map else fallback_truss["id"]
-        default_y = truss_map.get(valid_tid, float(item.get("y", fallback_truss["y"])))
+        default_y = truss_map.get(
+            valid_tid,
+            finite_float(item.get("y", fallback_truss["y"]), 0.12),
+        )
+        try:
+            universe = clamp_universe(int(item.get("universe", 1)))
+            mode = str(item.get("mode", "DRGBW")).upper()
+            width = fixture_channel_width(mode)
+            start_addr = max(1, min(512 - width + 1, int(item.get("start_addr", 1))))
+        except (TypeError, ValueError):
+            continue
+        x = max(0.06, min(0.94, finite_float(item.get("x", default_x), default_x)))
+        y = max(0.08, min(0.66, finite_float(item.get("y", default_y), default_y)))
         normalized.append({
             "id": str(item.get("id") or f"fx_{idx + 1}"),
             "label": str(item.get("label") or f"Light {idx + 1}"),
-            "universe": max(1, min(4, int(item.get("universe", 1)))),
-            "start_addr": max(1, min(512, int(item.get("start_addr", 1)))),
-            "mode": str(item.get("mode", "DRGBW")).upper(),
+            "universe": universe,
+            "start_addr": start_addr,
+            "mode": mode,
             "truss_id": valid_tid,
-            "x": max(0.06, min(0.94, float(item.get("x", default_x)))),
-            "y": max(0.08, min(0.66, float(item.get("y", default_y)))),
+            "x": x,
+            "y": y,
             "audio_sync": bool(item.get("audio_sync", True)),
         })
     return normalized
@@ -346,13 +369,66 @@ def channel_key(global_ch: int) -> tuple[int, int]:
     return (ch - 1) // 512 + 1, (ch - 1) % 512 + 1
 
 
-def qlc_poll_hz() -> float:
-    """Read QLC_POLL_HZ, with 0 disabling polling and 15 Hz as the hard cap."""
-    raw = os.environ.get("QLC_POLL_HZ", str(QLC_POLL_DEFAULT_HZ))
+def clamp_universe(universe: int) -> int:
+    """Clamp a universe number to the four universes the bridge supports."""
+    return max(1, min(4, int(universe)))
+
+
+FIXTURE_CHANNEL_WIDTHS = {"RGB": 3, "DRGBW": 5, "MOVING": 7}
+
+
+def fixture_channel_width(mode: str) -> int:
+    return FIXTURE_CHANNEL_WIDTHS.get(str(mode).upper(), 5)
+
+
+def fixture_channel_keys(fixtures: list[dict[str, Any]]) -> set[tuple[int, int]]:
+    """Every (universe, channel) a fixture list occupies."""
+    keys: set[tuple[int, int]] = set()
+    for fx in fixtures:
+        try:
+            universe = clamp_universe(int(fx.get("universe", 1)))
+            start = int(fx.get("start_addr", 1))
+        except (TypeError, ValueError):
+            continue
+        width = fixture_channel_width(fx.get("mode", "DRGBW"))
+        for channel in range(start, min(512, start + width - 1) + 1):
+            keys.add((universe, channel))
+    return keys
+
+
+def finite_float(value: Any, default: float) -> float:
+    """Coerce a config value to a finite float, falling back to the default."""
     try:
-        hz = float(raw)
+        result = float(value)
     except (TypeError, ValueError):
-        hz = QLC_POLL_DEFAULT_HZ
+        return default
+    return result if math.isfinite(result) else default
+
+
+def normalize_band(raw: Any, default: tuple[float, float]) -> tuple[float, float]:
+    """Accept only a finite, ordered two-value frequency band."""
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        return default
+    low = finite_float(raw[0], default[0])
+    high = finite_float(raw[1], default[1])
+    if low < 0.0 or high <= low:
+        return default
+    return low, high
+
+
+def qlc_poll_hz() -> float:
+    """Poll rate: 5 Hz while audio drives 45 Hz writes, 10 Hz when it is off.
+
+    QLC_POLL_HZ still overrides both (0 disables polling); 15 Hz is the cap.
+    """
+    raw = os.environ.get("QLC_POLL_HZ")
+    if raw is None or raw.strip() == "":
+        hz = QLC_POLL_AUDIO_ON_HZ if state.audio_enabled else QLC_POLL_AUDIO_OFF_HZ
+    else:
+        try:
+            hz = float(raw)
+        except (TypeError, ValueError):
+            hz = QLC_POLL_DEFAULT_HZ
     if hz <= 0.0:
         return 0.0
     return min(hz, QLC_POLL_MAX_HZ)
@@ -555,6 +631,7 @@ def merge_readback_channels(
     now: float,
     fresh_sec: float = READBACK_FRESH_SEC,
     sent_recent: dict[int, list[tuple[float, int]]] | None = None,
+    readback_count: dict[int, int] | None = None,
 ) -> dict[int, int]:
     """Overlay fresh QLC+ read-back values on the values last sent.
 
@@ -569,9 +646,12 @@ def merge_readback_channels(
         if timestamp is None or (now - timestamp) > fresh_sec:
             continue
         offset = (int(universe) - 1) * 512
-        for index, value in enumerate(values):
-            if index >= 512:
-                break
+        limit = 512
+        if readback_count is not None:
+            # Only channels covered by the last poll are fresh. Values above the
+            # poll span may be years old, so merging them would freeze the UI.
+            limit = max(0, min(512, int(readback_count.get(universe, 0))))
+        for index, value in enumerate(values[:limit]):
             global_ch = offset + index + 1
             if value > 0 or global_ch in merged:
                 if sent_recent is not None:
@@ -668,6 +748,14 @@ class QlcEditDetector:
                 return True
         return False
 
+    def has_pending(self, universe: int | None = None) -> bool:
+        """True while an unchanged reply still needs a detector pass."""
+        if universe is None:
+            return any(self._candidates.values()) or any(self._holds.values())
+        return bool(self._candidates.get(int(universe))) or bool(
+            self._holds.get(int(universe))
+        )
+
     def observe(
         self,
         *,
@@ -755,6 +843,13 @@ class RigState:
         # True only when the last audio OFF transition came from a blackout.
         self.audio_paused_by_blackout: bool = False
 
+        # Channels and manual overrides must exist before fixtures are applied:
+        # replace_fixtures() drops overrides for channels a removed fixture used.
+        self.channels: dict[int, int] = {}
+        # Fader/tester overrides keyed by (universe, channel); the audio frame
+        # is generated first and these values are layered on top each tick.
+        self.manual_channels: dict[tuple[int, int], int] = {}
+
         self.apply_config_dict(self.config, initial=True)
 
         self.presets: dict[str, dict[str, Any]] = load_presets_from_disk(self.trusses, self.fixtures)
@@ -766,14 +861,31 @@ class RigState:
         self.beat: float = 0.0
         self.presence: float = 0.0
 
-        self.channels: dict[int, int] = {}
-        # Fader/tester overrides keyed by (universe, channel); the audio frame
-        # is generated first and these values are layered on top each tick.
-        self.manual_channels: dict[tuple[int, int], int] = {}
         self.functions: list[dict[str, Any]] = []
+        # Bumped whenever the functions list or a running flag changes. The
+        # telemetry loop sends the list only when this changes.
+        self.functions_version: int = 0
+
+    def mark_functions_changed(self) -> None:
+        self.functions_version += 1
 
     def set_manual_channel(self, global_ch: int, value: int) -> None:
         self.manual_channels[channel_key(global_ch)] = max(0, min(255, int(value)))
+
+    def replace_fixtures(self, fixtures: list[dict[str, Any]]) -> None:
+        """Swap the fixture list and drop state for channels it no longer uses.
+
+        A removed or re-addressed fixture must not keep receiving a stale manual
+        override from dmx_loop, and its old values must not remain in telemetry.
+        """
+        old_keys = fixture_channel_keys(getattr(self, "fixtures", []))
+        new_keys = fixture_channel_keys(fixtures)
+        self.fixtures = fixtures
+        manual = getattr(self, "manual_channels", {})
+        channels = getattr(self, "channels", {})
+        for universe, channel in old_keys - new_keys:
+            manual.pop((universe, channel), None)
+            channels.pop((universe - 1) * 512 + channel, None)
 
     def engine_channel_keys(self) -> set[tuple[int, int]]:
         """Channels the audio-reactive engine currently writes."""
@@ -794,11 +906,13 @@ class RigState:
             if key in driven:
                 del self.manual_channels[key]
 
-    def set_audio_enabled(self, enabled: bool) -> None:
+    def set_audio_enabled(self, enabled: bool, blackout: bool = False) -> None:
         """Single OFF->ON transition point: release only engine-driven channels."""
         enabled = bool(enabled)
-        if enabled:
+        if enabled or not blackout:
             self.audio_paused_by_blackout = False
+        else:
+            self.audio_paused_by_blackout = True
         if enabled and not self.audio_enabled:
             self.release_engine_manual_channels()
         self.audio_enabled = enabled
@@ -808,51 +922,53 @@ class RigState:
         audio = cfg["audio"]
         lighting = cfg["lighting"]
 
-        self.sample_rate: int = int(audio.get("sample_rate", 48000))
-        self.block_size: int = int(audio.get("block_size", 1024))
-        self.noise_gate: float = float(audio.get("noise_gate", 0.004))
-        self.silence_hold_sec: float = float(audio.get("silence_hold_sec", 1.5))
+        self.sample_rate: int = int(finite_float(audio.get("sample_rate", 48000), 48000))
+        self.block_size: int = int(finite_float(audio.get("block_size", 1024), 1024))
+        self.noise_gate: float = finite_float(audio.get("noise_gate", 0.004), 0.004)
+        self.silence_hold_sec: float = finite_float(audio.get("silence_hold_sec", 1.5), 1.5)
 
         bands = audio.get("bands", {})
-        self.bass_hz: tuple[float, float] = tuple(bands.get("bass_hz", [25, 150]))  # type: ignore
-        self.mid_hz: tuple[float, float] = tuple(bands.get("mid_hz", [150, 2000]))  # type: ignore
-        self.high_hz: tuple[float, float] = tuple(bands.get("high_hz", [2000, 12000]))  # type: ignore
+        self.bass_hz: tuple[float, float] = normalize_band(bands.get("bass_hz"), (25.0, 150.0))
+        self.mid_hz: tuple[float, float] = normalize_band(bands.get("mid_hz"), (150.0, 2000.0))
+        self.high_hz: tuple[float, float] = normalize_band(bands.get("high_hz"), (2000.0, 12000.0))
 
         audio_enabled = bool(lighting.get("audio_enabled", True))
         self.audio_mode: str = str(lighting.get("audio_mode", "full"))
-        self.min_brightness: float = float(lighting.get("min_brightness", 0.30))
-        self.max_brightness: float = float(lighting.get("max_brightness", 0.72))
-        self.kick_boost: float = float(lighting.get("kick_boost", 0.35))
-        self.beat_sensitivity: float = float(lighting.get("beat_sensitivity", 1.55))
+        self.min_brightness: float = finite_float(lighting.get("min_brightness", 0.30), 0.30)
+        self.max_brightness: float = finite_float(lighting.get("max_brightness", 0.72), 0.72)
+        self.kick_boost: float = finite_float(lighting.get("kick_boost", 0.35), 0.35)
+        self.beat_sensitivity: float = finite_float(lighting.get("beat_sensitivity", 1.55), 1.55)
 
         # Flexible Smoothness & Decay parameters
-        self.attack_rate: float = float(lighting.get("attack_rate", audio.get("attack_rate", 0.32)))
-        self.decay: float = float(lighting.get("decay", 0.88))
-        self.beat_decay: float = float(lighting.get("beat_decay", 0.84))
-        self.peak_hold_ms: int = int(lighting.get("peak_hold_ms", 90))
+        self.attack_rate: float = finite_float(
+            lighting.get("attack_rate", audio.get("attack_rate", 0.32)), 0.32
+        )
+        self.decay: float = finite_float(lighting.get("decay", 0.88), 0.88)
+        self.beat_decay: float = finite_float(lighting.get("beat_decay", 0.84), 0.84)
+        self.peak_hold_ms: int = int(finite_float(lighting.get("peak_hold_ms", 90), 90))
         self.decay_curve: str = str(lighting.get("decay_curve", "exp"))
 
-        self.white_channel_max: int = int(lighting.get("white_channel_max", 0))
-        self.beam_spread: int = int(lighting.get("beam_spread", 68))
+        self.white_channel_max: int = int(finite_float(lighting.get("white_channel_max", 0), 0))
+        self.beam_spread: int = int(finite_float(lighting.get("beam_spread", 68), 68))
 
         cfloor = lighting.get("color_floor", {})
-        self.color_floor_r: float = float(cfloor.get("r", 0.45))
-        self.color_floor_g: float = float(cfloor.get("g", 0.35))
-        self.color_floor_b: float = float(cfloor.get("b", 0.45))
+        self.color_floor_r: float = finite_float(cfloor.get("r", 0.45), 0.45)
+        self.color_floor_g: float = finite_float(cfloor.get("g", 0.35), 0.35)
+        self.color_floor_b: float = finite_float(cfloor.get("b", 0.45), 0.45)
 
         mh = lighting.get("moving_head", {})
-        self.mh_pan_range: float = float(mh.get("pan_range", 75))
-        self.mh_tilt_range: float = float(mh.get("tilt_range", 52))
-        self.mh_sweep_speed: float = float(mh.get("sweep_speed", 1.2))
+        self.mh_pan_range: float = finite_float(mh.get("pan_range", 75), 75.0)
+        self.mh_tilt_range: float = finite_float(mh.get("tilt_range", 52), 52.0)
+        self.mh_sweep_speed: float = finite_float(mh.get("sweep_speed", 1.2), 1.2)
 
         self.trusses: list[dict[str, Any]] = normalize_trusses(cfg.get("trusses"))
         self.config["trusses"] = copy.deepcopy(self.trusses)
 
         if "fixtures" in cfg and isinstance(cfg["fixtures"], list):
-            self.fixtures: list[dict[str, Any]] = normalize_fixtures(cfg["fixtures"], self.trusses)
+            self.replace_fixtures(normalize_fixtures(cfg["fixtures"], self.trusses))
             self.config["fixtures"] = copy.deepcopy(self.fixtures)
         else:
-            self.fixtures = normalize_fixtures(DEFAULT_CONFIG["fixtures"], self.trusses)
+            self.replace_fixtures(normalize_fixtures(DEFAULT_CONFIG["fixtures"], self.trusses))
 
         if initial:
             self.audio_enabled = audio_enabled
@@ -890,7 +1006,7 @@ class RigState:
             print(f"[Config] {err}")
             return False, err
 
-    def persist_runtime_to_config(self) -> None:
+    def persist_runtime_to_config(self, write_to_disk: bool = True) -> None:
         self.config["audio"]["noise_gate"] = round(self.noise_gate, 4)
         self.config["audio"]["attack_rate"] = round(self.attack_rate, 3)
         self.config["lighting"]["audio_enabled"] = self.audio_enabled
@@ -907,6 +1023,8 @@ class RigState:
         self.config["lighting"]["beam_spread"] = int(self.beam_spread)
         self.config["trusses"] = copy.deepcopy(self.trusses)
         self.config["fixtures"] = copy.deepcopy(self.fixtures)
+        if not write_to_disk:
+            return
         CONFIG_FILE.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
         self.config_mtime = CONFIG_FILE.stat().st_mtime
         self.config_error = None
@@ -925,12 +1043,19 @@ class QlcBridge:
         # with a partially sent audio/manual frame.
         self.frame_lock = asyncio.Lock()
         self.last_sent: dict[int, int] = {}
+        # Last observed value per channel and when it last changed. Used to send
+        # the exact value once a slow ramp settles.
+        self._observed_at: dict[int, tuple[int, float]] = {}
+        self._last_send_at: dict[int, float] = {}
         # Recent writes, used to tell a QLC+ read-back from our own output.
         self.sent_recent: dict[int, list[tuple[float, int]]] = {}
         # Latest Simple Desk snapshot per universe.
         self.readback: dict[int, bytearray] = {}
         self.readback_overrides: dict[int, bytearray] = {}
         self.readback_at: dict[int, float] = {}
+        # Channels 1..count were refreshed by the last reply; values beyond the
+        # span may be stale and must not be merged into telemetry.
+        self.readback_count: dict[int, int] = {}
         # QLC+ does not report the current Grand Master when a websocket
         # connects; it only pushes GM_VALUE on changes. Projects load at 100%,
         # and every later change is tracked from that push.
@@ -1001,10 +1126,13 @@ class QlcBridge:
     def reset_stream_state(self) -> None:
         """Clear per-connection state so a reconnect never adopts stale data."""
         self.last_sent.clear()
+        self._observed_at.clear()
+        self._last_send_at.clear()
         self.sent_recent.clear()
         self.readback.clear()
         self.readback_overrides.clear()
         self.readback_at.clear()
+        self.readback_count.clear()
         self._detector.reset()
         self._adopt_ignore_until = 0.0
         self._reported_holds.clear()
@@ -1022,8 +1150,16 @@ class QlcBridge:
         self.readback.clear()
         self.readback_overrides.clear()
         self.readback_at.clear()
+        self.readback_count.clear()
         self._detector.reset()
         self._reported_holds.clear()
+
+    async def _close_ws_quietly(self, ws: Any) -> None:
+        """Close a failed socket without letting its teardown block DMX."""
+        try:
+            await asyncio.wait_for(ws.close(), timeout=1.0)
+        except Exception:
+            pass
 
     async def send_raw(self, message: str) -> bool:
         if self.ws is None:
@@ -1031,17 +1167,36 @@ class QlcBridge:
         async with self.send_lock:
             send_started = time.monotonic() if VERBOSE >= 1 else 0.0
             try:
-                await self.ws.send(message)
+                # A half-dead QLC+ socket must not wedge the DMX or poll loop.
+                await asyncio.wait_for(
+                    self.ws.send(message),
+                    timeout=QLC_SEND_TIMEOUT_SEC,
+                )
                 if VERBOSE >= 1:
                     phase0_stats.note_send(time.monotonic() - send_started)
                 return True
             except Exception:
+                failed_ws = self.ws
                 self.ws = None
                 state.qlc_connected = False
+                # Clearing self.ws alone leaves run_forever awaiting the old
+                # socket forever, so it never reconnects. Closing the socket
+                # ends that receive loop; do it in the background to keep the
+                # DMX deadline intact.
+                if failed_ws is not None and hasattr(failed_ws, "close"):
+                    try:
+                        asyncio.create_task(self._close_ws_quietly(failed_ws))
+                    except RuntimeError:
+                        pass
                 return False
 
     async def set_channels(self, updates: list[tuple[int, int]], force: bool = False) -> None:
         now = time.monotonic()
+        if not force and self.send_lock.locked():
+            # A poll/status send is already in flight; skip this frame instead
+            # of queueing a burst behind it. The next 22 ms frame has the
+            # latest values anyway.
+            return
         if force:
             # A blackout (or any forced frame) must not look like an external
             # edit while QLC+ is still catching up. Set the grace before the
@@ -1062,19 +1217,35 @@ class QlcBridge:
                 # cannot overwrite the pending edit.
                 continue
             state.channels[clamped_ch] = clamped_val
+            observed = self._observed_at.get(clamped_ch)
+            if observed is None or observed[0] != clamped_val:
+                observed = (clamped_val, now)
+                self._observed_at[clamped_ch] = observed
+            settled = (now - observed[1]) >= AUDIO_SETTLE_SEC
             previous = self.last_sent.get(clamped_ch)
             if force or previous != clamped_val:
                 delta = 255 if previous is None else abs(clamped_val - previous)
-                # A 1-level change is below the edit detector's noise floor and
-                # imperceptible in DMX; skip it for engine-driven channels.
+                manual = channel_key(clamped_ch) in state.manual_channels
+                due = (
+                    force
+                    or previous is None
+                    or (now - self._last_send_at.get(clamped_ch, 0.0))
+                    >= CH_SEND_MIN_INTERVAL_SEC
+                )
+                # Small engine changes are imperceptible, and a channel is
+                # written at most once per pacing interval. A settled value
+                # and the 0/255 endpoints are always delivered exactly.
                 if (
                     not force
+                    and not manual
                     and previous is not None
-                    and delta < AUDIO_SEND_MIN_DELTA
-                    and channel_key(clamped_ch) not in state.manual_channels
+                    and clamped_val not in (0, 255)
+                    and not settled
+                    and (delta < AUDIO_SEND_MIN_DELTA or not due)
                 ):
                     continue
                 self.last_sent[clamped_ch] = clamped_val
+                self._last_send_at[clamped_ch] = now
                 self._remember_sent(clamped_ch, clamped_val, now)
                 if await self.send_raw(f"CH|{clamped_ch}|{clamped_val}") and VERBOSE >= 1:
                     phase0_stats.note_send_delta(delta)
@@ -1147,17 +1318,18 @@ class QlcBridge:
         if hz <= 0.0:
             vlog(1, "[QLC+] Simple Desk polling disabled (QLC_POLL_HZ=0)", key="poll-disabled")
             return
-        period = 1.0 / hz
-        fail_delay = 0.0
         report_started = time.monotonic()
         report_at = report_started + 10.0
         report_requests = 0
         report_rtts: list[float] = []
 
         while True:
+            hz = qlc_poll_hz()
+            if hz <= 0.0:
+                return
+            period = 1.0 / hz
             self.note_audio_state()
             if not ui_hub.clients or not state.qlc_connected or self.ws is None:
-                fail_delay = 0.0
                 report_started = time.monotonic()
                 report_at = report_started + 10.0
                 report_requests = 0
@@ -1178,9 +1350,10 @@ class QlcBridge:
                 if not ui_hub.clients or not state.qlc_connected or self.ws is None:
                     ok = False
                     break
+                count = poll_channel_count(universe, state.fixtures)
                 request_started = time.monotonic()
                 if not await self.request_channels(
-                    universe, 1, QLC_POLL_COUNT, READBACK_POLL_TIMEOUT_SEC
+                    universe, 1, count, READBACK_POLL_TIMEOUT_SEC
                 ):
                     ok = False
                     break
@@ -1189,29 +1362,27 @@ class QlcBridge:
                 report_rtts.append(rtt_ms)
                 vlog(
                     2,
-                    f"[QLC+] poll U{universe} ch1-{QLC_POLL_COUNT} {rtt_ms:.1f} ms",
+                    f"[QLC+] poll U{universe} ch1-{count} {rtt_ms:.1f} ms",
                     key=f"poll-detail-{universe}",
                 )
 
             if not ok:
                 if not ui_hub.clients or not state.qlc_connected:
-                    fail_delay = 0.0
                     await asyncio.sleep(max(0.05, period))
                     continue
-                fail_delay = min(2.0, max(period, (fail_delay or period) * 2.0))
                 vlog(
                     1,
-                    f"[QLC+] Simple Desk poll failed; retrying in {fail_delay:.2f}s",
+                    f"[QLC+] Simple Desk poll failed; retrying in "
+                    f"{POLL_FAIL_BACKOFF_SEC:.2f}s",
                     key="poll-failed",
                 )
                 report_started = time.monotonic()
                 report_at = report_started + 10.0
                 report_requests = 0
                 report_rtts.clear()
-                await asyncio.sleep(fail_delay)
+                await asyncio.sleep(POLL_FAIL_BACKOFF_SEC)
                 continue
 
-            fail_delay = 0.0
             elapsed = time.monotonic() - started
             report_now = time.monotonic()
             if report_now >= report_at and report_rtts:
@@ -1258,16 +1429,24 @@ class QlcBridge:
         else:
             overrides = bytearray(overrides)
 
+        changed = False
         for channel, value, overridden in rows:
             index = int(channel) - 1
             if 0 <= index < 512:
-                values[index] = max(0, min(255, int(value)))
+                new_value = max(0, min(255, int(value)))
+                if values[index] != new_value:
+                    changed = True
+                values[index] = new_value
                 if overridden is not None:
-                    overrides[index] = 1 if overridden else 0
+                    flag = 1 if overridden else 0
+                    if overrides[index] != flag:
+                        changed = True
+                    overrides[index] = flag
 
         self.readback_overrides[universe] = overrides
         now = time.monotonic()
         self.readback_at[universe] = now
+        self.readback_count[universe] = count
         poll_started_at = self._poll_started_at
         if VERBOSE >= 1:
             phase0_stats.note_poll_reply(
@@ -1276,7 +1455,10 @@ class QlcBridge:
             )
         if not future.done():
             future.set_result(True)
-        self._maybe_adopt(universe, now, poll_started_at)
+        # An unchanged reply can only matter while a candidate is awaiting its
+        # second poll; otherwise the full detector scan is wasted.
+        if changed or self._detector.has_pending(universe):
+            self._maybe_adopt(universe, now, poll_started_at)
 
     def _maybe_adopt(
         self,
@@ -1374,6 +1556,7 @@ class QlcBridge:
                     active = str(status).strip().lower() == "running"
                     if bool(fn.get("active")) != active:
                         fn["active"] = active
+                        state.mark_functions_changed()
                         self._detector.reset()
                 finally:
                     if self._function_status_future is future:
@@ -1411,7 +1594,9 @@ class QlcBridge:
     async def set_function_status(self, func_id: int, active: bool) -> None:
         for fn in state.functions:
             if fn["id"] == func_id:
-                fn["active"] = active
+                if bool(fn.get("active")) != active:
+                    fn["active"] = active
+                    state.mark_functions_changed()
         await self.send_raw(f"QLC+API|setFunctionStatus|{func_id}|{1 if active else 0}")
 
     def _handle_function_status(self, parts: list[str]) -> None:
@@ -1430,6 +1615,7 @@ class QlcBridge:
                     changed = True
                 break
         if changed:
+            state.mark_functions_changed()
             self._detector.reset()
 
     async def run_forever(self) -> None:
@@ -1464,6 +1650,7 @@ class QlcBridge:
                                 except ValueError:
                                     continue
                             state.functions = parsed
+                            state.mark_functions_changed()
                             self._detector.reset()
                             self._function_status_ready = False
                             self._cancel_function_status_task()
@@ -1507,6 +1694,7 @@ def get_merged_channels(now: float | None = None) -> dict[int, int]:
         now,
         READBACK_FRESH_SEC,
         qlc.sent_recent,
+        qlc.readback_count,
     )
 
 
@@ -1789,11 +1977,23 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
             time.sleep(1.0)
 
 
-FIXTURE_CHANNEL_WIDTHS = {"RGB": 3, "DRGBW": 5, "MOVING": 7}
-
-
-def fixture_channel_width(mode: str) -> int:
-    return FIXTURE_CHANNEL_WIDTHS.get(str(mode).upper(), 5)
+def fixture_channel_count(
+    universe: int,
+    fixtures: list[dict[str, Any]],
+    minimum: int = 1,
+) -> int:
+    """Highest channel used by fixtures in one universe, clamped to 512."""
+    highest = 0
+    for fx in fixtures:
+        try:
+            if int(fx.get("universe", 1)) != int(universe):
+                continue
+            start = int(fx.get("start_addr", 1))
+        except (TypeError, ValueError):
+            continue
+        width = fixture_channel_width(fx.get("mode", "DRGBW"))
+        highest = max(highest, start + width - 1)
+    return min(512, max(int(minimum), highest))
 
 
 def blackout_channel_count(
@@ -1806,17 +2006,12 @@ def blackout_channel_count(
     The configured ``blackout_channels`` value is a floor, not a cap: a wash
     starting at channel 63 must also zero 64..67.
     """
-    highest = 0
-    for fx in fixtures:
-        try:
-            if int(fx.get("universe", 1)) != int(universe):
-                continue
-            start = int(fx.get("start_addr", 1))
-        except (TypeError, ValueError):
-            continue
-        width = fixture_channel_width(fx.get("mode", "DRGBW"))
-        highest = max(highest, start + width - 1)
-    return min(512, max(64, int(minimum), highest))
+    return fixture_channel_count(universe, fixtures, max(64, int(minimum)))
+
+
+def poll_channel_count(universe: int, fixtures: list[dict[str, Any]]) -> int:
+    """Read-back span: channels 1..64 plus any fixture channel above 64."""
+    return fixture_channel_count(universe, fixtures, 64)
 
 
 def compute_fixture_channels(fx: dict[str, Any], index: int, phase: float) -> list[tuple[int, int]]:
@@ -1897,10 +2092,12 @@ def apply_manual_channels(
 
 
 async def dmx_loop() -> None:
-    """Streams DMX frames (~45 Hz)."""
+    """Streams DMX frames (~45 Hz) against an absolute deadline."""
     start_time = time.monotonic()
+    next_frame = start_time
 
     while True:
+        next_frame += DMX_FRAME_SEC
         qlc.note_audio_state()
         now = time.monotonic()
         phase = (now - start_time) * state.mh_sweep_speed
@@ -1922,13 +2119,22 @@ async def dmx_loop() -> None:
                     phase0_stats.note_dmx_frame(time.monotonic())
                 await qlc.set_channels(updates)
 
-        await asyncio.sleep(0.022)
+        delay = next_frame - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        else:
+            # We missed one or more slots (slow send/blackout). Resume from now
+            # instead of bursting to catch up.
+            next_frame = time.monotonic()
 
 
 async def telemetry_loop() -> None:
     """Pushes UI telemetry at a steady 30 Hz, independent of DMX sends."""
     interval = 1.0 / 30.0
     next_push = time.monotonic()
+    # The snapshot carries the initial list; telemetry only resends it after a
+    # change, which keeps the 30 Hz payload small and avoids re-serializing it.
+    last_functions_version = state.functions_version
 
     while True:
         next_push += interval
@@ -1939,7 +2145,8 @@ async def telemetry_loop() -> None:
         active_channels = active_channel_payload(get_merged_channels(now))
         if VERBOSE >= 1:
             phase0_stats.note_telemetry(now, active_channels)
-        await ui_hub.broadcast({
+        functions_version = state.functions_version
+        payload = {
             "type": "telemetry",
             "qlc_connected": state.qlc_connected,
             "audio_enabled": state.audio_enabled,
@@ -1949,13 +2156,19 @@ async def telemetry_loop() -> None:
             "config_version": state.config_version,
             "config_source": state.config_source,
             "config_error": state.config_error,
-            "bass": round(state.bass, 3),
-            "mid": round(state.mid, 3),
-            "high": round(state.high, 3),
-            "beat": round(state.beat, 3),
+            # Meters are only meaningful while audio drives the output. Sending
+            # changing values with audio off would keep idle UI tabs awake.
+            "bass": round(state.bass, 3) if state.audio_enabled else 0.0,
+            "mid": round(state.mid, 3) if state.audio_enabled else 0.0,
+            "high": round(state.high, 3) if state.audio_enabled else 0.0,
+            "beat": round(state.beat, 3) if state.audio_enabled else 0.0,
             "channels": active_channels,
-            "functions": state.functions,
-        })
+            "functions_version": functions_version,
+        }
+        if functions_version != last_functions_version:
+            payload["functions"] = state.functions
+            last_functions_version = functions_version
+        await ui_hub.broadcast(payload)
         delay = next_push - time.monotonic()
         if delay > 0:
             await asyncio.sleep(delay)
@@ -1989,6 +2202,7 @@ def get_full_snapshot() -> dict[str, Any]:
         "presets": list(state.presets.keys()),
         "active_preset": state.active_preset,
         "functions": state.functions,
+        "functions_version": state.functions_version,
         "channels": active_channel_payload(get_merged_channels()),
     }
 
@@ -1999,18 +2213,18 @@ def apply_preset(name: str) -> bool:
         return False
     state.active_preset = name
     state.audio_mode = preset.get("audio_mode", state.audio_mode)
-    state.beat_sensitivity = float(preset.get("beat_sensitivity", state.beat_sensitivity))
-    state.attack_rate = float(preset.get("attack_rate", state.attack_rate))
-    state.decay = float(preset.get("decay", state.decay))
-    state.beat_decay = float(preset.get("beat_decay", state.beat_decay))
-    state.peak_hold_ms = int(preset.get("peak_hold_ms", state.peak_hold_ms))
+    state.beat_sensitivity = finite_float(preset.get("beat_sensitivity"), state.beat_sensitivity)
+    state.attack_rate = finite_float(preset.get("attack_rate"), state.attack_rate)
+    state.decay = finite_float(preset.get("decay"), state.decay)
+    state.beat_decay = finite_float(preset.get("beat_decay"), state.beat_decay)
+    state.peak_hold_ms = int(finite_float(preset.get("peak_hold_ms"), state.peak_hold_ms))
     state.decay_curve = str(preset.get("decay_curve", state.decay_curve))
-    state.min_brightness = float(preset.get("min_brightness", state.min_brightness))
-    state.max_brightness = float(preset.get("max_brightness", state.max_brightness))
-    state.kick_boost = float(preset.get("kick_boost", state.kick_boost))
-    state.beam_spread = int(preset.get("beam_spread", state.beam_spread))
+    state.min_brightness = finite_float(preset.get("min_brightness"), state.min_brightness)
+    state.max_brightness = finite_float(preset.get("max_brightness"), state.max_brightness)
+    state.kick_boost = finite_float(preset.get("kick_boost"), state.kick_boost)
+    state.beam_spread = int(finite_float(preset.get("beam_spread"), state.beam_spread))
     state.trusses = normalize_trusses(preset.get("trusses"))
-    state.fixtures = normalize_fixtures(preset.get("fixtures", []), state.trusses)
+    state.replace_fixtures(normalize_fixtures(preset.get("fixtures", []), state.trusses))
     return True
 
 
@@ -2101,7 +2315,9 @@ async def api_get_state():
 
 @app.get("/api/config")
 async def api_get_config():
-    state.persist_runtime_to_config()
+    # Exporting the config must not write config.json or clear a previous
+    # upload error; only an explicit save should touch the disk.
+    state.persist_runtime_to_config(write_to_disk=False)
     return JSONResponse(state.config)
 
 
@@ -2145,27 +2361,27 @@ async def api_set_channels(payload: ChannelPayload):
 
 @app.post("/api/blackout/{universe}")
 async def api_blackout(universe: int):
-    state.audio_paused_by_blackout = True
-    state.set_audio_enabled(False)
+    state.set_audio_enabled(False, blackout=True)
+    target = clamp_universe(universe)
     count = blackout_channel_count(
-        universe,
+        target,
         state.fixtures,
         int(state.config["qlc"].get("blackout_channels", 64)),
     )
-    offset = (max(1, min(4, universe)) - 1) * 512
+    offset = (target - 1) * 512
     zeros = [(offset + i + 1, 0) for i in range(count)]
     async with qlc.frame_lock:
         state.manual_channels.clear()
         await qlc.set_channels(zeros, force=True)
     await ui_hub.broadcast(get_full_snapshot())
-    return {"ok": True, "universe": universe}
+    return {"ok": True, "universe": target}
 
 
 @app.websocket("/ws")
 async def dashboard_ws(ws: WebSocket):
     await ui_hub.connect(ws)
-    await ws.send_text(json.dumps(get_full_snapshot()))
     try:
+        await ws.send_text(json.dumps(get_full_snapshot()))
         while True:
             raw = await ws.receive_text()
             msg = json.loads(raw)
@@ -2214,9 +2430,8 @@ async def dashboard_ws(ws: WebSocket):
                     state.set_manual_channel(ch, val)
 
             elif mtype == "blackout":
-                state.audio_paused_by_blackout = True
-                state.set_audio_enabled(False)
-                univ = int(msg.get("universe", 1))
+                state.set_audio_enabled(False, blackout=True)
+                univ = clamp_universe(int(msg.get("universe", 1)))
                 count = blackout_channel_count(
                     univ,
                     state.fixtures,
@@ -2244,31 +2459,31 @@ async def dashboard_ws(ws: WebSocket):
                 if "audio_mode" in msg:
                     state.audio_mode = str(msg["audio_mode"])
                 if "beat_sensitivity" in msg:
-                    state.beat_sensitivity = float(msg["beat_sensitivity"])
+                    state.beat_sensitivity = finite_float(msg["beat_sensitivity"], state.beat_sensitivity)
                 if "attack_rate" in msg:
-                    state.attack_rate = float(msg["attack_rate"])
+                    state.attack_rate = finite_float(msg["attack_rate"], state.attack_rate)
                 if "decay" in msg:
-                    state.decay = float(msg["decay"])
+                    state.decay = finite_float(msg["decay"], state.decay)
                 if "beat_decay" in msg:
-                    state.beat_decay = float(msg["beat_decay"])
+                    state.beat_decay = finite_float(msg["beat_decay"], state.beat_decay)
                 if "peak_hold_ms" in msg:
-                    state.peak_hold_ms = int(msg["peak_hold_ms"])
+                    state.peak_hold_ms = int(finite_float(msg["peak_hold_ms"], state.peak_hold_ms))
                 if "decay_curve" in msg:
                     state.decay_curve = str(msg["decay_curve"])
                 if "noise_gate" in msg:
-                    state.noise_gate = float(msg["noise_gate"])
+                    state.noise_gate = finite_float(msg["noise_gate"], state.noise_gate)
                 if "min_brightness" in msg:
-                    state.min_brightness = float(msg["min_brightness"])
+                    state.min_brightness = finite_float(msg["min_brightness"], state.min_brightness)
                 if "max_brightness" in msg:
-                    state.max_brightness = float(msg["max_brightness"])
+                    state.max_brightness = finite_float(msg["max_brightness"], state.max_brightness)
                 if "kick_boost" in msg:
-                    state.kick_boost = float(msg["kick_boost"])
+                    state.kick_boost = finite_float(msg["kick_boost"], state.kick_boost)
                 if "beam_spread" in msg:
-                    state.beam_spread = int(msg["beam_spread"])
+                    state.beam_spread = int(finite_float(msg["beam_spread"], state.beam_spread))
                 if "trusses" in msg:
                     state.trusses = normalize_trusses(msg["trusses"])
                 if "fixtures" in msg:
-                    state.fixtures = normalize_fixtures(msg["fixtures"], state.trusses)
+                    state.replace_fixtures(normalize_fixtures(msg["fixtures"], state.trusses))
                 await ui_hub.broadcast(get_full_snapshot())
 
             elif mtype == "save_preset":
@@ -2308,6 +2523,12 @@ async def dashboard_ws(ws: WebSocket):
                     await ui_hub.broadcast(get_full_snapshot())
 
     except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        # A malformed message or bad field must not leave a dead socket in the
+        # client set, where every telemetry broadcast would keep hitting it.
+        print(f"[WS] Client error ({type(exc).__name__}: {exc})")
+    finally:
         ui_hub.disconnect(ws)
 
 
