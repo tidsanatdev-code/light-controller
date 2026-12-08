@@ -1078,6 +1078,8 @@ class QlcBridge:
         # the detector on OFF->ON so those values are only seeded, never held
         # or adopted, and the engine can overwrite them.
         self._audio_was_enabled: bool = bool(state.audio_enabled)
+        # Console-only status dedup; error text may differ between retries.
+        self._last_logged_status: str | None = None
 
     def note_audio_state(self) -> None:
         """Reset edit detection when audio-driven output resumes."""
@@ -1153,6 +1155,13 @@ class QlcBridge:
         self.readback_count.clear()
         self._detector.reset()
         self._reported_holds.clear()
+
+    def _log_status(self, status: str, message: str) -> None:
+        """Print a link status only when it differs from the last one logged."""
+        if status == self._last_logged_status:
+            return
+        self._last_logged_status = status
+        print(message)
 
     async def _close_ws_quietly(self, ws: Any) -> None:
         """Close a failed socket without letting its teardown block DMX."""
@@ -1627,7 +1636,7 @@ class QlcBridge:
                     self.ws = ws
                     self.reset_stream_state()
                     state.qlc_connected = True
-                    print(f"[QLC+] Connected to {ws_url}")
+                    self._log_status("connected", f"[QLC+] Connected to {ws_url}")
                     await self.refresh_functions()
 
                     async for raw_msg in ws:
@@ -1671,12 +1680,16 @@ class QlcBridge:
                             self._handle_function_status(parts)
 
                     self._mark_disconnected()
+                    self._log_status("disconnected", "[QLC+] Disconnected")
             except asyncio.CancelledError:
                 self._mark_disconnected()
                 raise
             except Exception as exc:
                 self._mark_disconnected()
-                print(f"[QLC+] Disconnected ({type(exc).__name__}: {exc})")
+                self._log_status(
+                    "disconnected",
+                    f"[QLC+] Disconnected ({type(exc).__name__}: {exc})",
+                )
                 await asyncio.sleep(retry_delay)
 
 
@@ -1821,6 +1834,8 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
     dbg_max = 0.0
     dbg_onsets = 0
     dbg_last = 0.0
+    last_logged_audio_status: str | None = None
+    last_logged_audio_device: str | None = None
 
     while not stop_event.is_set():
         try:
@@ -1828,10 +1843,11 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
             loopback = sc.get_microphone(id=str(speaker.name), include_loopback=True)
             state.audio_device_name = str(speaker.name)
             state.audio_error = None
-            print(f"[Audio] Capturing system loopback from: {speaker.name}")
         except Exception as exc:
             state.audio_device_name = "Unavailable"
             state.audio_error = str(exc)
+            last_logged_audio_status = None
+            last_logged_audio_device = None
             time.sleep(1.5)
             continue
 
@@ -1851,6 +1867,14 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
                 with loopback.recorder(samplerate=active_rate, channels=2, blocksize=block_size * 2) as mic:
                     stream_ok = True
                     state.audio_error = None
+                    device_name = str(speaker.name)
+                    if (
+                        last_logged_audio_status != "capturing"
+                        or last_logged_audio_device != device_name
+                    ):
+                        print(f"[Audio] Capturing system loopback from: {device_name}")
+                        last_logged_audio_status = "capturing"
+                        last_logged_audio_device = device_name
                     while not stop_event.is_set():
                         if cached_version != state.config_version:
                             cached_version = state.config_version
@@ -1970,7 +1994,9 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
                                 dbg_last = now
             except Exception as exc:
                 state.audio_error = f"Reconnecting audio ({exc})"
-                print(f"[Audio] Stream interrupted at {active_rate} Hz ({exc}), recovering...")
+                if last_logged_audio_status != "interrupted":
+                    print(f"[Audio] Stream interrupted at {active_rate} Hz ({exc}), recovering...")
+                    last_logged_audio_status = "interrupted"
                 time.sleep(0.35)
 
         if not stream_ok:
@@ -2271,14 +2297,22 @@ def dashboard_index_path() -> Path | None:
 
 
 def service_worker_build_id() -> str:
-    index = dashboard_index_path()
-    if index is None:
-        return "dev"
-    try:
-        st = index.stat()
-        return f"{st.st_mtime_ns}-{st.st_size}"
-    except OSError:
-        return "dev"
+    """Cache-busting id for the offline shell.
+
+    Covers both the dashboard and the worker itself so editing either file
+    produces a new service-worker cache name.
+    """
+    parts: list[str] = []
+    for name in ("index.html", "sw.js"):
+        path = static_file_path(name)
+        if path is None:
+            continue
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        parts.append(f"{st.st_mtime_ns}-{st.st_size}")
+    return "_".join(parts) if parts else "dev"
 
 
 @app.get("/sw.js")

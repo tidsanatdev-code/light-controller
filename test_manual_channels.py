@@ -1079,11 +1079,28 @@ class StaticFileLookupTests(unittest.TestCase):
             ):
                 self.assertEqual(app.dashboard_index_path(), static / "index.html")
                 self.assertEqual(app.static_file_path("sw.js"), static / "sw.js")
-                st = (static / "index.html").stat()
+                index_st = (static / "index.html").stat()
+                sw_st = (static / "sw.js").stat()
                 self.assertEqual(
                     app.service_worker_build_id(),
-                    f"{st.st_mtime_ns}-{st.st_size}",
+                    f"{index_st.st_mtime_ns}-{index_st.st_size}"
+                    f"_{sw_st.st_mtime_ns}-{sw_st.st_size}",
                 )
+
+    def test_build_id_changes_when_worker_changes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            static = root / "static"
+            static.mkdir()
+            (static / "index.html").write_text("index", encoding="utf-8")
+            (static / "sw.js").write_text("worker-one", encoding="utf-8")
+            with mock.patch.object(app, "BASE_DIR", root), mock.patch.object(
+                app, "STATIC_DIR", static
+            ):
+                first = app.service_worker_build_id()
+                (static / "sw.js").write_text("worker-two-longer", encoding="utf-8")
+                second = app.service_worker_build_id()
+                self.assertNotEqual(first, second)
 
     def test_root_fallback_for_index_and_worker(self) -> None:
         with tempfile.TemporaryDirectory() as td:

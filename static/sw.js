@@ -38,7 +38,12 @@ const STATIC_EXT = /\.(?:css|js|mjs|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|otf|ma
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
-    await cache.add(new Request("/", { cache: "reload" }));
+    try {
+      await cache.add(new Request("/", { cache: "reload" }));
+    } catch (err) {
+      // A transient fetch failure must not keep the old worker active. The
+      // next navigation is network-first and will repopulate the cache.
+    }
     await self.skipWaiting();
   })());
 });
