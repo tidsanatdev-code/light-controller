@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>QLC+ 5 Stage Visualizer & DMX Studio</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090b'/%3E%3Cpath d='M13 5h6v3h-1v3l5 14h-4l-1.4-4h-4.2L12 25H8l5-14V8h-1z' fill='%237dd3fc'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/vendor/litegraph.css" />
   <style>
     :root {
       --bg: #09090b;
@@ -1508,6 +1509,135 @@
       .tab .icon { width: 13px; height: 13px; }
     }
 
+    /* Node graph editor (Phase 3) */
+    .node-panel { display: flex; flex-direction: column; padding: var(--gap); overflow: hidden; }
+    .node-shell {
+      flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius); overflow: hidden; position: relative;
+    }
+    .node-toolbar {
+      flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+      padding: 6px 8px; border-bottom: 1px solid var(--border);
+      background: #101014; flex-wrap: wrap;
+    }
+    .node-toolbar-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .node-toolbar-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
+    .node-toolbar button { min-height: 28px; padding: 3px 9px; font-size: 11.5px; }
+    .node-power { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; border-color: var(--border); }
+    .node-power[aria-pressed="true"] { color: #a7f3d0; border-color: rgba(16,185,129,0.45); background: rgba(16,185,129,0.12); }
+    .node-power .icon { width: 14px; height: 14px; }
+    .node-status {
+      display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px;
+      min-height: 24px; max-width: 300px; border-radius: 99px;
+      border: 1px solid var(--border); color: var(--muted);
+      font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .node-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #71717a; flex: 0 0 auto; }
+    .node-status.is-on { color: #a7f3d0; border-color: rgba(16,185,129,0.35); background: rgba(16,185,129,0.08); }
+    .node-status.is-on::before { background: var(--emerald); }
+    .node-status.is-warn { color: var(--amber); border-color: rgba(245,158,11,0.35); background: rgba(245,158,11,0.08); }
+    .node-status.is-warn::before { background: var(--amber); }
+    .node-status.is-fault { color: #fecdd3; border-color: rgba(244,63,94,0.4); background: rgba(244,63,94,0.08); }
+    .node-status.is-fault::before { background: var(--rose); }
+    .node-menu-wrap { position: relative; }
+    .node-banner[hidden], .node-ramp-editor[hidden], .node-menu[hidden], .node-toast[hidden] { display: none; }
+    .node-menu {
+      position: absolute; top: calc(100% + 4px); right: 0; z-index: 60;
+      min-width: 230px; padding: 5px; background: #141419;
+      border: 1px solid var(--border); border-radius: 7px;
+      box-shadow: 0 14px 34px rgba(0,0,0,0.55);
+    }
+    .node-menu button {
+      display: flex; width: 100%; justify-content: flex-start;
+      min-height: 30px; padding: 4px 8px; border: 1px solid transparent;
+      background: transparent; text-align: left; font-size: 11.5px;
+    }
+    .node-menu button:hover { background: #222229; border-color: var(--border); }
+    .node-menu .node-menu-note { padding: 8px; color: var(--muted); font-size: 11px; }
+    .node-banner {
+      flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+      padding: 6px 9px; font-size: 11.5px; border-bottom: 1px solid var(--border);
+    }
+    .node-banner.is-error { color: #fecdd3; background: rgba(244,63,94,0.12); border-color: rgba(244,63,94,0.35); }
+    .node-banner.is-changed { color: #fde68a; background: rgba(245,158,11,0.1); border-color: rgba(245,158,11,0.3); }
+    .node-banner.is-info { color: #bae6fd; background: rgba(14,165,233,0.1); }
+    .node-banner span { flex: 1 1 auto; min-width: 0; }
+    .node-banner button { flex: 0 0 auto; min-height: 24px; padding: 2px 8px; font-size: 11px; }
+    .node-canvas-wrap { position: relative; flex: 1 1 auto; min-height: 0; background: #0b0b10; overflow: hidden; }
+    #nodeCanvas {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      display: block; touch-action: none; cursor: default;
+    }
+    #nodeCanvas:focus-visible { outline: 2px solid #7dd3fc; outline-offset: -2px; }
+    .node-help {
+      position: absolute; left: 10px; bottom: 10px;
+      max-width: min(560px, calc(100% - 20px)); padding: 7px 9px;
+      border: 1px solid var(--border); border-radius: 6px;
+      background: rgba(9,9,11,0.82); color: var(--muted);
+      font-size: 10.5px; line-height: 1.45; pointer-events: none;
+    }
+    .node-help strong { color: var(--text); font-weight: 650; }
+    .node-help .node-warn { color: var(--amber); }
+    .node-toast {
+      position: absolute; left: 50%; top: 12px; transform: translateX(-50%);
+      z-index: 55; max-width: calc(100% - 24px); padding: 6px 10px;
+      border-radius: 6px; background: rgba(24,24,29,0.96);
+      border: 1px solid rgba(244,63,94,0.45); color: #fecdd3;
+      font-size: 11.5px; box-shadow: 0 8px 22px rgba(0,0,0,0.5);
+      pointer-events: none;
+    }
+    .node-toast.is-info { border-color: var(--border); color: var(--text); }
+    .node-footer {
+      flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+      padding: 4px 8px; border-top: 1px solid var(--border);
+      background: #0d0d12; min-height: 24px;
+    }
+    .node-footer .hint { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .node-footer .node-footer-count { margin-left: auto; flex: 0 0 auto; }
+    .node-ramp-editor {
+      position: absolute; top: 10px; right: 10px; z-index: 58;
+      width: min(310px, calc(100% - 20px)); max-height: calc(100% - 20px);
+      display: flex; flex-direction: column; gap: 7px; padding: 9px;
+      background: #141419; border: 1px solid var(--border); border-radius: 8px;
+      box-shadow: 0 16px 38px rgba(0,0,0,0.6); overflow: auto;
+    }
+    .node-ramp-head { display: flex; align-items: center; gap: 6px; }
+    .node-ramp-head strong { flex: 1 1 auto; font-size: 12px; }
+    .node-ramp-head button { width: 24px; min-height: 24px; padding: 0; }
+    .node-ramp-editor label.node-field {
+      display: grid; grid-template-columns: 88px minmax(0, 1fr);
+      align-items: center; gap: 6px; font-size: 10.5px; color: var(--muted);
+    }
+    .node-ramp-editor select, .node-ramp-editor input[type="number"] {
+      width: 100%; min-height: 24px; font-size: 11px;
+      background: #0c0c10; color: var(--text); border: 1px solid var(--border);
+    }
+    .node-ramp-preview { height: 22px; border: 1px solid var(--border); border-radius: 4px; }
+    .node-ramp-stops { display: flex; flex-direction: column; gap: 3px; max-height: 150px; overflow: auto; }
+    .node-ramp-stop {
+      display: flex; align-items: center; gap: 6px; min-height: 26px;
+      padding: 2px 4px; border: 1px solid transparent; border-radius: 4px;
+      background: #0f0f13; color: var(--muted); font-size: 10.5px;
+    }
+    .node-ramp-stop.is-selected { border-color: rgba(125,211,252,0.5); background: #18181d; color: var(--text); }
+    .node-ramp-stop .node-ramp-chip { width: 18px; height: 14px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.25); flex: 0 0 auto; }
+    .node-ramp-stop .node-ramp-pos { width: 58px; font-variant-numeric: tabular-nums; }
+    .node-ramp-stop .node-ramp-alpha { margin-left: auto; font-variant-numeric: tabular-nums; }
+    .node-ramp-selected { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-top: 4px; border-top: 1px solid var(--border); }
+    .node-ramp-selected .node-ramp-swatch { width: 34px; height: 26px; border-radius: 4px; border: 1px solid var(--border); }
+    .node-ramp-selected label { display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--muted); }
+    .node-ramp-selected input[type="number"] { width: 68px; }
+    .node-ramp-selected button { min-height: 26px; padding: 2px 7px; font-size: 10.5px; }
+    .node-ramp-hint { color: var(--muted); font-size: 10px; line-height: 1.4; }
+    body.layout-compact .node-panel { padding: 4px; }
+    body.layout-compact .node-toolbar { padding: 3px 5px; gap: 4px; }
+    body.layout-compact .node-toolbar button { min-height: 24px; padding: 1px 6px; font-size: 10.5px; }
+    body.layout-compact .node-status { min-height: 20px; font-size: 9.5px; }
+    body.layout-compact .node-footer, body.layout-compact .node-help { display: none; }
+    body.layout-compact .node-ramp-editor { top: 4px; right: 4px; max-height: calc(100% - 8px); }
+
     /* Compact / slit: top bar and tab bar share one row. ?dock=1 forces it. */
     body.layout-compact .app { padding: 0; }
     body.layout-compact .chrome {
@@ -1662,6 +1792,7 @@
     <symbol id="i-audio" viewBox="0 0 24 24"><path d="M4 14v4M8 10v8M12 5v13M16 9v9M20 12v6"/></symbol>
     <symbol id="i-scenes" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
     <symbol id="i-desk" viewBox="0 0 24 24"><path d="M6 4v16M12 4v16M18 4v16"/><path d="M3 8h6M9 16h6M15 7h6"/></symbol>
+    <symbol id="i-node" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="5" rx="1"/><rect x="14" y="15" width="7" height="5" rx="1"/><path d="M10 6.5h3a2 2 0 0 1 2 2v9M10 17.5h4"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-wash" viewBox="0 0 24 24"><path d="M8 4h8l2 5H6l2-5ZM6 9l4 11h4l4-11"/></symbol>
@@ -1731,6 +1862,9 @@
         </button>
         <button id="tabBtn-scenes" class="tab" role="tab" aria-selected="false" aria-controls="tab-scenes" tabindex="-1" data-tab="scenes" onclick="activateTab('scenes')">
           <svg class="icon" aria-hidden="true"><use href="#i-scenes"></use></svg><span>Scenes</span>
+        </button>
+        <button id="tabBtn-node" class="tab" role="tab" aria-selected="false" aria-controls="tab-node" tabindex="-1" data-tab="node" onclick="activateTab('node')">
+          <svg class="icon" aria-hidden="true"><use href="#i-node"></use></svg><span>Nodes</span>
         </button>
         <button id="tabBtn-desk" class="tab" role="tab" aria-selected="false" aria-controls="deskCard" tabindex="-1" data-tab="desk" onclick="activateTab('desk')">
           <svg class="icon" aria-hidden="true"><use href="#i-desk"></use></svg><span>Desk</span>
@@ -2005,6 +2139,236 @@
         </section>
       </section>
 
+      <section id="tab-node" class="tab-panel node-panel" role="tabpanel" aria-labelledby="tabBtn-node" data-tab-panel="node" hidden>
+        <div class="node-shell">
+          <div class="node-toolbar">
+            <div class="node-toolbar-group">
+              <button id="nodePowerBtn" class="node-power" aria-pressed="false" onclick="toggleNodesEnabled()" title="Turn the node graph on or off">
+                <svg class="icon" aria-hidden="true"><use href="#i-node"></use></svg>
+                <span id="nodePowerText">Nodes OFF</span>
+              </button>
+              <span id="nodeStatusPill" class="node-status is-off" role="status" aria-live="polite">OFF</span>
+            </div>
+            <div class="node-toolbar-group node-toolbar-actions">
+              <div class="node-menu-wrap">
+                <button id="nodeExamplesBtn" aria-haspopup="menu" aria-expanded="false" onclick="toggleNodeExamplesMenu(event)" title="Load a ready-made graph">Examples</button>
+                <div id="nodeExamplesMenu" class="node-menu" role="menu" hidden></div>
+              </div>
+              <input id="nodeImportInput" type="file" accept=".json,application/json" hidden onchange="handleNodeImportFile(event)" />
+              <button onclick="document.getElementById('nodeImportInput').click()" title="Import a graph JSON file">Import JSON</button>
+              <button onclick="exportNodeGraph()" title="Download the current editor graph as JSON">Export JSON</button>
+              <button onclick="revertNodeGraph()" title="Reload the running graph from the server">Revert</button>
+              <button onclick="fitNodeView()" title="Fit the graph in view (also Home when the canvas has focus)">Fit view</button>
+            </div>
+          </div>
+          <div id="nodeBanner" class="node-banner" role="status" aria-live="polite" hidden>
+            <span id="nodeBannerText"></span>
+            <button id="nodeBannerAction" type="button" hidden onclick="nodeBannerAction()">Reload</button>
+            <button type="button" onclick="hideNodeBanner()" aria-label="Dismiss message">Dismiss</button>
+          </div>
+          <div class="node-canvas-wrap">
+            <canvas id="nodeCanvas" tabindex="0" aria-label="Node graph editor canvas. Mouse-first; header buttons are keyboard accessible."></canvas>
+            <div id="nodeToast" class="node-toast" hidden role="status" aria-live="polite"></div>
+            <div id="nodeRampEditor" class="node-ramp-editor" hidden>
+              <div class="node-ramp-head">
+                <strong>Color Ramp</strong>
+                <button type="button" class="icon-btn" onclick="closeNodeRampEditor()" aria-label="Close ramp editor">Close</button>
+              </div>
+              <label class="node-field"><span>Preset</span><select id="nodeRampPreset"></select></label>
+              <div id="nodeRampPreview" class="node-ramp-preview" aria-hidden="true"></div>
+              <div id="nodeRampStops" class="node-ramp-stops" role="list"></div>
+              <label class="node-field"><span>Interpolation</span><select id="nodeRampInterp">
+                <option value="linear">Linear</option><option value="ease">Ease</option><option value="constant">Constant</option>
+              </select></label>
+              <label class="node-field"><span>Color mode</span><select id="nodeRampMode">
+                <option value="rgb">RGB</option><option value="hsv">HSV</option>
+              </select></label>
+              <label class="node-field"><span>Hue path</span><select id="nodeRampHue">
+                <option value="near">Near</option><option value="far">Far</option><option value="cw">Clockwise</option><option value="ccw">Counter-clockwise</option>
+              </select></label>
+              <div class="node-ramp-selected">
+                <button id="nodeRampSwatch" type="button" class="node-ramp-swatch" onclick="openNodeRampColor()" title="Change the selected stop colour" aria-label="Selected stop colour"></button>
+                <label>Pos <input id="nodeRampPos" type="number" min="0" max="1" step="0.001" /></label>
+                <label>Alpha <input id="nodeRampAlpha" type="number" min="0" max="1" step="0.01" /></label>
+                <button id="nodeRampDelete" type="button" onclick="deleteNodeRampStop()">Delete stop</button>
+              </div>
+              <p id="nodeRampHint" class="node-ramp-hint">Click the bar to add a stop. Drag a marker to move it.</p>
+            </div>
+            <div class="node-help">
+              <strong>Mouse-first canvas.</strong> Right-click to add a node, double-click to search, drag from an output to an input to wire. Delete removes the selected node; Home fits the view while the canvas has focus. Float outputs may feed Color inputs (grey); Color outputs never feed Float inputs.
+              <span class="node-warn">The flash guard watches brightness only: saturated colour alternation at constant brightness is not detected.</span>
+            </div>
+          </div>
+          <div class="node-footer">
+            <span id="nodeGraphInfo" class="hint">Waiting for the node catalog...</span>
+            <span class="hint">Flash limit: <span id="nodeFlashLimit">3.0</span>/s</span>
+            <span class="hint node-footer-count" id="nodeCounts">0 nodes · 0 links</span>
+          </div>
+        </div>
+      </section>
+
+      <script type="application/json" id="nodeExamplesData">
+{
+  "version": 1,
+  "starter": {
+    "nodes": [
+      {"id": 1, "type": "input.current_look", "x": 40, "y": 120, "params": {}},
+      {"id": 2, "type": "output.light", "x": 360, "y": 120, "params": {"target": "all"}}
+    ],
+    "links": [
+      {"from": [1, 0], "to": [2, 0]},
+      {"from": [1, 1], "to": [2, 1]},
+      {"from": [1, 2], "to": [2, 2]},
+      {"from": [1, 3], "to": [2, 3]},
+      {"from": [1, 4], "to": [2, 4]}
+    ]
+  },
+  "examples": [
+    {
+      "title": "Beat Flash on washes",
+      "nodes": [
+        {"id": 10, "type": "input.audio", "x": 40, "y": 380, "params": {}},
+        {"id": 11, "type": "shape.flash", "x": 320, "y": 380, "params": {"peak": 1.0, "decay": 0.15, "curve": "linear"}},
+        {"id": 12, "type": "math.math", "x": 600, "y": 380, "params": {"op": "max"}},
+        {"id": 13, "type": "output.light", "x": 880, "y": 380, "params": {"target": "washes"}}
+      ],
+      "links": [
+        {"from": [10, 5], "to": [11, 0]},
+        {"from": [1, 0], "to": [12, 0]},
+        {"from": [11, 0], "to": [12, 1]},
+        {"from": [12, 0], "to": [13, 0]}
+      ]
+    },
+    {
+      "title": "Strobe while held",
+      "nodes": [
+        {"id": 10, "type": "input.button", "x": 40, "y": 380, "params": {"mode": "hold"}},
+        {"id": 11, "type": "shape.strobe", "x": 320, "y": 380, "params": {"Rate": 4.0, "duty": 0.5}},
+        {"id": 12, "type": "math.math", "x": 600, "y": 380, "params": {"op": "max"}},
+        {"id": 13, "type": "output.light", "x": 880, "y": 380, "params": {"target": "all"}}
+      ],
+      "links": [
+        {"from": [10, 0], "to": [11, 0]},
+        {"from": [1, 0], "to": [12, 0]},
+        {"from": [11, 0], "to": [12, 1]},
+        {"from": [12, 0], "to": [13, 0]}
+      ]
+    },
+    {
+      "title": "Ping-pong",
+      "nodes": [
+        {"id": 10, "type": "input.time", "x": 40, "y": 320, "params": {}},
+        {"id": 11, "type": "input.value", "x": 220, "y": 320, "params": {"value": 0.5}},
+        {"id": 12, "type": "math.math", "x": 400, "y": 320, "params": {"op": "mul"}},
+        {"id": 13, "type": "input.fixture", "x": 40, "y": 560, "params": {}},
+        {"id": 14, "type": "input.value", "x": 220, "y": 560, "params": {"value": 0.5}},
+        {"id": 15, "type": "math.math", "x": 400, "y": 560, "params": {"op": "mul"}},
+        {"id": 16, "type": "math.math", "x": 580, "y": 440, "params": {"op": "add"}},
+        {"id": 17, "type": "shape.wave", "x": 760, "y": 440, "params": {"shape": "sine"}},
+        {"id": 18, "type": "output.light", "x": 940, "y": 440, "params": {"target": "all"}}
+      ],
+      "links": [
+        {"from": [10, 0], "to": [12, 0]},
+        {"from": [11, 0], "to": [12, 1]},
+        {"from": [13, 4], "to": [15, 0]},
+        {"from": [14, 0], "to": [15, 1]},
+        {"from": [12, 0], "to": [16, 0]},
+        {"from": [15, 0], "to": [16, 1]},
+        {"from": [16, 0], "to": [17, 0]},
+        {"from": [17, 0], "to": [18, 0]}
+      ]
+    },
+    {
+      "title": "Chase",
+      "nodes": [
+        {"id": 10, "type": "input.time", "x": 40, "y": 320, "params": {}},
+        {"id": 11, "type": "input.value", "x": 220, "y": 320, "params": {"value": 0.8}},
+        {"id": 12, "type": "math.math", "x": 400, "y": 320, "params": {"op": "mul"}},
+        {"id": 13, "type": "input.fixture", "x": 40, "y": 560, "params": {}},
+        {"id": 14, "type": "math.math", "x": 580, "y": 320, "params": {"op": "sub"}},
+        {"id": 15, "type": "shape.wave", "x": 760, "y": 320, "params": {"shape": "triangle"}},
+        {"id": 16, "type": "output.light", "x": 940, "y": 320, "params": {"target": "all"}}
+      ],
+      "links": [
+        {"from": [10, 0], "to": [12, 0]},
+        {"from": [11, 0], "to": [12, 1]},
+        {"from": [12, 0], "to": [14, 0]},
+        {"from": [13, 3], "to": [14, 1]},
+        {"from": [14, 0], "to": [15, 0]},
+        {"from": [15, 0], "to": [16, 0]}
+      ]
+    },
+    {
+      "title": "Drop burst",
+      "nodes": [
+        {"id": 10, "type": "trigger.drop", "x": 40, "y": 380, "params": {}},
+        {"id": 11, "type": "shape.flash", "x": 320, "y": 380, "params": {"peak": 1.0, "decay": 0.4, "curve": "linear"}},
+        {"id": 12, "type": "math.math", "x": 600, "y": 380, "params": {"op": "max"}},
+        {"id": 13, "type": "output.light", "x": 880, "y": 380, "params": {"target": "all"}}
+      ],
+      "links": [
+        {"from": [10, 0], "to": [11, 0]},
+        {"from": [1, 0], "to": [12, 0]},
+        {"from": [11, 0], "to": [12, 1]},
+        {"from": [12, 0], "to": [13, 0]}
+      ]
+    },
+    {
+      "title": "Sparkle",
+      "nodes": [
+        {"id": 10, "type": "trigger.timer", "x": 40, "y": 380, "params": {"Rate": 8.0}},
+        {"id": 11, "type": "trigger.random", "x": 320, "y": 380, "params": {"per_fixture": true}},
+        {"id": 12, "type": "trigger.threshold", "x": 600, "y": 380, "params": {"threshold": 0.8, "hysteresis": 0.0}},
+        {"id": 13, "type": "shape.flash", "x": 880, "y": 380, "params": {"peak": 1.0, "decay": 0.08, "curve": "linear"}},
+        {"id": 14, "type": "output.light", "x": 1160, "y": 380, "params": {"target": "all"}}
+      ],
+      "links": [
+        {"from": [10, 0], "to": [11, 0]},
+        {"from": [11, 0], "to": [12, 0]},
+        {"from": [12, 0], "to": [13, 0]},
+        {"from": [13, 0], "to": [14, 0]}
+      ]
+    },
+    {
+      "title": "Colour step",
+      "nodes": [
+        {"id": 10, "type": "input.audio", "x": 40, "y": 300, "params": {}},
+        {"id": 11, "type": "trigger.every_nth", "x": 320, "y": 300, "params": {"n": 4}},
+        {"id": 12, "type": "trigger.counter", "x": 600, "y": 300, "params": {}},
+        {"id": 13, "type": "math.math", "x": 880, "y": 300, "params": {"op": "mod"}},
+        {"id": 14, "type": "math.math", "x": 1160, "y": 300, "params": {"op": "div"}},
+        {"id": 15, "type": "color.ramp", "x": 1440, "y": 300, "params": {"stops": [{"pos": 0.0, "color": [1.0, 0.0, 0.0], "alpha": 1.0}, {"pos": 0.16666666666666666, "color": [1.0, 1.0, 0.0], "alpha": 1.0}, {"pos": 0.3333333333333333, "color": [0.0, 1.0, 0.0], "alpha": 1.0}, {"pos": 0.5, "color": [0.0, 1.0, 1.0], "alpha": 1.0}, {"pos": 0.6666666666666666, "color": [0.0, 0.0, 1.0], "alpha": 1.0}, {"pos": 0.8333333333333334, "color": [1.0, 0.0, 1.0], "alpha": 1.0}, {"pos": 1.0, "color": [1.0, 0.0, 0.0], "alpha": 1.0}], "interpolation": "linear", "color_mode": "rgb", "hue_interp": "near"}},
+        {"id": 16, "type": "output.light", "x": 1720, "y": 300, "params": {"target": "all"}},
+        {"id": 17, "type": "input.value", "x": 600, "y": 480, "params": {"value": 6.0}},
+        {"id": 18, "type": "input.value", "x": 880, "y": 480, "params": {"value": 6.0}}
+      ],
+      "links": [
+        {"from": [10, 5], "to": [11, 0]},
+        {"from": [11, 0], "to": [12, 0]},
+        {"from": [12, 0], "to": [13, 0]},
+        {"from": [17, 0], "to": [13, 1]},
+        {"from": [13, 0], "to": [14, 0]},
+        {"from": [18, 0], "to": [14, 1]},
+        {"from": [14, 0], "to": [15, 0]},
+        {"from": [15, 0], "to": [16, 1]}
+      ]
+    },
+    {
+      "title": "Rainbow across the rig",
+      "nodes": [
+        {"id": 10, "type": "input.fixture", "x": 40, "y": 380, "params": {}},
+        {"id": 11, "type": "color.ramp", "x": 320, "y": 380, "params": {"stops": [{"pos": 0.0, "color": [1.0, 0.0, 0.0], "alpha": 1.0}, {"pos": 0.16666666666666666, "color": [1.0, 1.0, 0.0], "alpha": 1.0}, {"pos": 0.3333333333333333, "color": [0.0, 1.0, 0.0], "alpha": 1.0}, {"pos": 0.5, "color": [0.0, 1.0, 1.0], "alpha": 1.0}, {"pos": 0.6666666666666666, "color": [0.0, 0.0, 1.0], "alpha": 1.0}, {"pos": 0.8333333333333334, "color": [1.0, 0.0, 1.0], "alpha": 1.0}, {"pos": 1.0, "color": [1.0, 0.0, 0.0], "alpha": 1.0}], "interpolation": "linear", "color_mode": "rgb", "hue_interp": "near"}},
+        {"id": 12, "type": "output.light", "x": 600, "y": 380, "params": {"target": "all"}}
+      ],
+      "links": [
+        {"from": [10, 2], "to": [11, 0]},
+        {"from": [11, 0], "to": [12, 1]}
+      ]
+    }
+  ]
+}
+      </script>
+
       <section id="deskCard" class="tab-panel desk-panel" role="tabpanel" aria-labelledby="tabBtn-desk" data-tab-panel="desk" hidden>
         <div id="studioDeskHeader" class="desk-header">
           <div>
@@ -2134,7 +2498,7 @@
               </div>
             </div>
             <dl class="shortcut-list">
-              <div><dt><kbd>1</kbd> - <kbd>5</kbd></dt><dd>Switch tabs</dd></div>
+              <div><dt><kbd>1</kbd> - <kbd>6</kbd></dt><dd>Switch tabs</dd></div>
               <div><dt><kbd>Esc</kbd></dt><dd>Close the frame-rate popover or fullscreen faders</dd></div>
               <div><dt>Double-click a slider label</dt><dd>Reset that slider to its default</dd></div>
               <div><dt>Double-click a fader channel label</dt><dd>Set the channel to zero</dd></div>
@@ -2153,6 +2517,7 @@
     </button>
   </div>
 
+    <script src="/vendor/litegraph.min.js"></script>
     <script>
     // PURE-UI-START
     // Pure helpers kept free of DOM access so they can be checked with Node.
@@ -2207,7 +2572,7 @@
     const IS_POPOUT_MODE = new URLSearchParams(window.location.search).get("popout") === "stage";
     const PAGE_FADERS_MODE = new URLSearchParams(window.location.search).get("page") === "faders";
     const DOCK_FORCED = new URLSearchParams(window.location.search).get("dock") === "1";
-    const TAB_ORDER = ["stage", "audio", "scenes", "desk", "settings"];
+    const TAB_ORDER = ["stage", "audio", "scenes", "node", "desk", "settings"];
     const MODE_LOCKED = IS_POPOUT_MODE || PAGE_FADERS_MODE;
     let activeTab = IS_POPOUT_MODE ? "stage" : (PAGE_FADERS_MODE ? "desk" : "stage");
     let scenesDirty = true;
@@ -2712,9 +3077,18 @@
           } else {
             showConfigBanner(false, msg.error || "Failed to load uploaded config file.");
           }
+        } else if (msg.type === "node_graph_result") {
+          nodeUiOnGraphResult(msg);
+        } else if (msg.type === "node_graph_changed") {
+          nodeUiOnGraphChanged(msg);
+        } else if (msg.type === "node_graph") {
+          nodeUiOnGraphReply(msg);
+        } else if (msg.type === "node_param") {
+          nodeUiOnRemoteParam(msg);
         } else if (msg.type === "snapshot") {
           const wasAudioEnabled = !!state.audio_enabled;
           state = { ...state, ...msg };
+          nodeUiOnSnapshot(msg.nodes, msg);
           if (typeof msg.audio_paused_by_blackout === "boolean") {
             setAudioPauseHint(msg.audio_paused_by_blackout);
           }
@@ -2768,6 +3142,7 @@
             perfStats.telLast = now;
           }
           updateBadge("qlcBadge", msg.qlc_connected, "QLC+ 5");
+          nodeUiOnTelemetry(msg);
           if (typeof msg.audio_paused_by_blackout === "boolean") {
             state.audio_paused_by_blackout = msg.audio_paused_by_blackout;
             setAudioPauseHint(msg.audio_paused_by_blackout);
@@ -2843,10 +3218,12 @@
     }, 500);
 
     function sendMsg(obj) {
-      if (!liveConnected) return;
+      if (!liveConnected) return false;
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(obj));
+        return true;
       }
+      return false;
     }
 
     function updateBadge(id, ok, label) {
@@ -5191,6 +5568,11 @@
         scenesDirty = false;
         renderScenes();
       }
+      if (next === "node") {
+        nodeTabActivated();
+      } else {
+        nodeTabHidden();
+      }
       if (next === "desk") {
         renderFaders();
         syncFadersRealtime(true);
@@ -5295,6 +5677,1627 @@
       if (audio) audio.textContent = uiStatus.audioText || "Audio loopback: waiting for telemetry";
       if (version) version.textContent = `v${state.config_version || 1}`;
     }
+
+    // NODE-UI-START
+    // The Node tab is deliberately self-contained: editor data lives in
+    // nodeUi (never in `state`) because snapshots replace `state` wholesale.
+    const nodeUi = {
+      catalog: null,
+      catalogByType: Object.create(null),
+      lastSnapshot: null,
+      editor: false,
+      canvas: null,
+      graph: null,
+      el: null,
+      wrap: null,
+      dpr: 1,
+      loading: false,
+      loadedRev: null,
+      serverRev: null,
+      lastSentSignature: "",
+      structuralPending: false,
+      structuralTimer: null,
+      dirty: false,
+      notApplied: false,
+      paramPending: new Map(),
+      paramTimer: null,
+      lastParamSentAt: 0,
+      statusKey: "",
+      lastStatus: { enabled: false, fault: null, guard: false },
+      rampNode: null,
+      toastTimer: null,
+      bannerAction: null,
+      resizeObserver: null,
+      resizeHooked: false,
+      examplesOpen: false
+    };
+
+    // Ready-made graphs from the JSON block next to the Node panel. The starter
+    // graph is prepended here so every example starts from the same base.
+    const NODE_EXAMPLES = (() => {
+      const holder = document.getElementById("nodeExamplesData");
+      if (!holder) return [];
+      try {
+        const data = JSON.parse(holder.textContent);
+        if (!data || !data.starter || !Array.isArray(data.examples)) return [];
+        const starter = data.starter;
+        return data.examples.map((example) => ({
+          title: example.title,
+          graph: {
+            version: 1,
+            nodes: nodeDeepCopy(starter.nodes || []).concat(nodeDeepCopy(example.nodes || [])),
+            links: nodeDeepCopy(starter.links || []).concat(nodeDeepCopy(example.links || []))
+          }
+        }));
+      } catch (err) {
+        return [];
+      }
+    })();
+
+    const NODE_POINTER = (window.LiteGraph && LiteGraph.pointerevents_method) || "mouse";
+    const NODE_RAMP_WIDGET_HEIGHT = 78;
+
+    function nodeDeepCopy(value) {
+      return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+    }
+
+    function nodeClamp(value, lo, hi) {
+      return Math.min(hi, Math.max(lo, value));
+    }
+
+    function nodeHumanLabel(key) {
+      return String(key || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    }
+
+    function nodeRgbToCss(rgb, alpha) {
+      const c = Array.isArray(rgb) ? rgb : [0, 0, 0];
+      const a = alpha === undefined ? 1 : nodeClamp(Number(alpha) || 0, 0, 1);
+      const r = Math.round(nodeClamp(Number(c[0]) || 0, 0, 1) * 255);
+      const g = Math.round(nodeClamp(Number(c[1]) || 0, 0, 1) * 255);
+      const b = Math.round(nodeClamp(Number(c[2]) || 0, 0, 1) * 255);
+      return `rgba(${r},${g},${b},${a})`;
+    }
+
+    function nodeRgbToHex(rgb) {
+      const c = Array.isArray(rgb) ? rgb : [0, 0, 0];
+      const part = (v) => Math.round(nodeClamp(Number(v) || 0, 0, 1) * 255).toString(16).padStart(2, "0");
+      return `#${part(c[0])}${part(c[1])}${part(c[2])}`;
+    }
+
+    function nodeHexToRgb(hex) {
+      const text = String(hex || "#000000").replace(/^#/, "");
+      if (!/^[0-9a-fA-F]{6}$/.test(text)) return [0, 0, 0];
+      return [
+        parseInt(text.slice(0, 2), 16) / 255,
+        parseInt(text.slice(2, 4), 16) / 255,
+        parseInt(text.slice(4, 6), 16) / 255
+      ];
+    }
+
+    function nodeRgbToHsv(rgb) {
+      const r = rgb[0], g = rgb[1], b = rgb[2];
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      const v = max, d = max - min;
+      const s = max <= 0 ? 0 : d / max;
+      let h = 0;
+      if (d > 0.0000001) {
+        if (max === r) h = ((g - b) / d) % 6;
+        else if (max === g) h = (b - r) / d + 2;
+        else h = (r - g) / d + 4;
+        h /= 6;
+        if (h < 0) h += 1;
+      }
+      return [h, s, v];
+    }
+
+    function nodeHsvToRgb(hsv) {
+      let h = hsv[0] % 1;
+      if (h < 0) h += 1;
+      const s = nodeClamp(hsv[1], 0, 1), v = nodeClamp(hsv[2], 0, 1);
+      const i = Math.floor(h * 6);
+      const f = h * 6 - i;
+      const p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
+      switch (i % 6) {
+        case 0: return [v, t, p];
+        case 1: return [q, v, p];
+        case 2: return [p, v, t];
+        case 3: return [p, q, v];
+        case 4: return [t, p, v];
+        default: return [v, p, q];
+      }
+    }
+
+    function nodeHueDelta(from, to, mode) {
+      const near = ((to - from + 0.5) % 1 + 1) % 1 - 0.5;
+      if (mode === "far") {
+        if (Math.abs(near) < 0.0000001) return 1;
+        return near > 0 ? near - 1 : near + 1;
+      }
+      if (mode === "cw") return ((to - from) % 1 + 1) % 1;
+      if (mode === "ccw") return -(((from - to) % 1 + 1) % 1);
+      return near;
+    }
+
+    function nodeRampValueAt(stops, fac, interpolation, colorMode, hueInterp) {
+      const list = (Array.isArray(stops) ? stops : []).filter((s) => s && Number.isFinite(Number(s.pos)));
+      if (!list.length) return { color: [0, 0, 0], alpha: 1 };
+      const sorted = list.map((s, index) => ({ s, index }))
+        .sort((a, b) => Number(a.s.pos) - Number(b.s.pos) || a.index - b.index)
+        .map((entry) => entry.s);
+      const t = nodeClamp(Number(fac) || 0, 0, 1);
+      if (t <= Number(sorted[0].pos)) {
+        return { color: (sorted[0].color || [0, 0, 0]).slice(0, 3), alpha: nodeClamp(Number(sorted[0].alpha) || 0, 0, 1) };
+      }
+      const last = sorted[sorted.length - 1];
+      if (t >= Number(last.pos)) {
+        return { color: (last.color || [0, 0, 0]).slice(0, 3), alpha: nodeClamp(Number(last.alpha) || 0, 0, 1) };
+      }
+      let left = sorted[0], right = last;
+      for (let i = 0; i < sorted.length - 1; i++) {
+        if (Number(sorted[i].pos) <= t && t < Number(sorted[i + 1].pos)) {
+          left = sorted[i];
+          right = sorted[i + 1];
+          break;
+        }
+      }
+      let local = 0;
+      const span = Number(right.pos) - Number(left.pos);
+      if (span > 0.0000001) local = (t - Number(left.pos)) / span;
+      if (interpolation === "ease") local = local * local * (3 - 2 * local);
+      if (interpolation === "constant") local = 0;
+      const a = left.color || [0, 0, 0], b = right.color || [0, 0, 0];
+      let color;
+      if (colorMode === "hsv") {
+        const ah = nodeRgbToHsv(a), bh = nodeRgbToHsv(b);
+        if (ah[1] < 0.000001) ah[0] = bh[0];
+        if (bh[1] < 0.000001) bh[0] = ah[0];
+        const h = ah[0] + nodeHueDelta(ah[0], bh[0], hueInterp) * local;
+        color = nodeHsvToRgb([h, ah[1] + (bh[1] - ah[1]) * local, ah[2] + (bh[2] - ah[2]) * local]);
+      } else {
+        color = [
+          a[0] + (b[0] - a[0]) * local,
+          a[1] + (b[1] - a[1]) * local,
+          a[2] + (b[2] - a[2]) * local
+        ];
+      }
+      const alpha = nodeClamp(Number(left.alpha) || 0, 0, 1) +
+        (nodeClamp(Number(right.alpha) || 0, 0, 1) - nodeClamp(Number(left.alpha) || 0, 0, 1)) * local;
+      return { color, alpha };
+    }
+
+    function nodeRampSamples(stops, interpolation, colorMode, hueInterp, count) {
+      const n = count || 24;
+      const out = [];
+      for (let i = 0; i < n; i++) {
+        const pos = i / (n - 1);
+        const value = nodeRampValueAt(stops, pos, interpolation, colorMode, hueInterp);
+        out.push({ pos, color: value.color, alpha: value.alpha });
+      }
+      return out;
+    }
+
+    function nodeRampCss(stops, interpolation, colorMode, hueInterp) {
+      const samples = nodeRampSamples(stops, interpolation, colorMode, hueInterp, 24);
+      return `linear-gradient(90deg, ${samples.map((s) =>
+        `${nodeRgbToCss(s.color, s.alpha)} ${(s.pos * 100).toFixed(2)}%`).join(", ")})`;
+    }
+
+    function nodeEntryDefaults(entry) {
+      const params = {};
+      for (const param of entry.params || []) params[param.key] = nodeDeepCopy(param.default);
+      for (const input of entry.inputs || []) {
+        if (input.widget) params[input.key] = nodeDeepCopy(input.default);
+      }
+      return params;
+    }
+
+    function nodeMergeParams(entry, params) {
+      const merged = nodeEntryDefaults(entry);
+      if (params && typeof params === "object") {
+        for (const key of Object.keys(params)) merged[key] = nodeDeepCopy(params[key]);
+      }
+      return merged;
+    }
+
+    function nodeParamDescriptor(entry, key) {
+      for (const param of entry.params || []) if (param.key === key) return param;
+      for (const input of entry.inputs || []) {
+        if (input.widget && input.key === key) {
+          return { key, kind: "float", default: input.default, min: input.min, max: input.max };
+        }
+      }
+      return null;
+    }
+
+    function nodeSanitizeValue(entry, key, raw) {
+      const desc = nodeParamDescriptor(entry, key);
+      if (!desc) return nodeDeepCopy(raw);
+      if (desc.kind === "bool") return !!raw;
+      if (desc.kind === "enum") {
+        const options = desc.options || [];
+        const value = String(raw);
+        return options.includes(value) ? value : desc.default;
+      }
+      if (desc.kind === "int" || desc.kind === "float") {
+        let value = Number(raw);
+        if (!Number.isFinite(value)) value = Number(desc.default) || 0;
+        if (desc.kind === "int") value = Math.round(value);
+        if (desc.min !== null && desc.min !== undefined) value = Math.max(Number(desc.min), value);
+        if (desc.max !== null && desc.max !== undefined) value = Math.min(Number(desc.max), value);
+        return value;
+      }
+      if (desc.kind === "color") {
+        const value = Array.isArray(raw) ? raw : desc.default;
+        return [0, 1, 2].map((i) => nodeClamp(Number(value[i]) || 0, 0, 1));
+      }
+      if (desc.kind === "ramp") {
+        const value = Array.isArray(raw) ? raw : desc.default;
+        const stops = [];
+        for (const item of value.slice(0, 32)) {
+          if (!item || typeof item !== "object") continue;
+          stops.push({
+            pos: nodeClamp(Number(item.pos) || 0, 0, 1),
+            color: [0, 1, 2].map((i) => nodeClamp(Number((item.color || [])[i]) || 0, 0, 1)),
+            alpha: nodeClamp(Number(item.alpha === undefined ? 1 : item.alpha) || 0, 0, 1)
+          });
+        }
+        if (stops.length >= 2) return stops;
+        return nodeDeepCopy(desc.default);
+      }
+      return nodeDeepCopy(raw);
+    }
+
+    function nodeOurId(node) {
+      const id = node && node.properties ? node.properties.ourId : null;
+      return Number.isInteger(id) && id > 0 ? id : null;
+    }
+
+    function nodeNextId() {
+      let max = 0;
+      if (nodeUi.graph) {
+        for (const node of nodeUi.graph._nodes || []) {
+          const id = nodeOurId(node);
+          if (id && id > max) max = id;
+        }
+      }
+      return max + 1;
+    }
+
+    function nodeFindByOurId(id) {
+      if (!nodeUi.graph) return null;
+      for (const node of nodeUi.graph._nodes || []) if (nodeOurId(node) === id) return node;
+      return null;
+    }
+
+    function nodeEnsureIdentity(node) {
+      if (!node.properties) node.properties = {};
+      if (!node.properties.params || typeof node.properties.params !== "object") {
+        const entry = nodeUi.catalogByType[node.type];
+        node.properties.params = entry ? nodeEntryDefaults(entry) : {};
+      }
+      let id = nodeOurId(node);
+      if (id) {
+        const other = nodeFindByOurId(id);
+        if (other && other !== node) id = null;
+      }
+      if (!id) id = nodeNextId();
+      node.properties.ourId = id;
+      return id;
+    }
+
+    function nodeRedraw() {
+      if (nodeUi.canvas) nodeUi.canvas.setDirty(true, true);
+    }
+
+    function nodeSyncWidgets(node) {
+      const entry = nodeUi.catalogByType[node.type];
+      if (!entry || !node.widgets) return;
+      for (const widget of node.widgets) {
+        if (!widget.__paramKey) continue;
+        const params = node.properties.params || {};
+        let value = params[widget.__paramKey];
+        if (value === undefined) {
+          const desc = nodeParamDescriptor(entry, widget.__paramKey);
+          value = desc ? desc.default : undefined;
+        }
+        if (widget.type === "number") value = Number(value) || 0;
+        if (widget.type === "toggle") value = !!value;
+        if (value !== undefined) widget.value = value;
+        if (widget.__buttonWidget) {
+          widget.name = (params.mode === "toggle") ? "Toggle button" : "Hold button";
+        }
+      }
+    }
+
+    function nodeQueueParam(node, key, value) {
+      const id = nodeOurId(node);
+      if (!id) return;
+      const entry = nodeUi.catalogByType[node.type];
+      const clean = entry ? nodeSanitizeValue(entry, key, value) : value;
+      node.properties.params[key] = clean;
+      const token = `${id}\u0000${key}`;
+      nodeUi.paramPending.set(token, { id, key, value: nodeDeepCopy(clean) });
+      nodeRedraw();
+      nodeScheduleParamFlush();
+    }
+
+    function nodeScheduleParamFlush() {
+      if (nodeUi.paramTimer) return;
+      const wait = Math.max(0, 50 - (Date.now() - nodeUi.lastParamSentAt));
+      nodeUi.paramTimer = setTimeout(() => {
+        nodeUi.paramTimer = null;
+        nodeFlushParams();
+      }, wait);
+    }
+
+    function nodeFlushParams() {
+      if (!nodeUi.paramPending.size) return;
+      nodeUi.lastParamSentAt = Date.now();
+      const batch = Array.from(nodeUi.paramPending.values());
+      nodeUi.paramPending.clear();
+      for (const item of batch) {
+        sendMsg({ type: "set_node_param", id: item.id, key: item.key, value: item.value });
+      }
+      if (nodeUi.paramPending.size) nodeScheduleParamFlush();
+    }
+
+    function nodeSetParam(node, key, raw) {
+      const entry = nodeUi.catalogByType[node.type];
+      const clean = nodeSanitizeValue(entry, key, raw);
+      node.properties.params[key] = clean;
+      nodeSyncWidgets(node);
+      nodeQueueParam(node, key, clean);
+      if (key === "mode" && node.type === "input.button" && node.__buttonDown) {
+        nodeReleaseButton(node, true);
+      }
+      if (nodeUi.rampNode === node) nodeRenderRampEditor();
+      nodeRedraw();
+    }
+
+    function nodeAddWidgets(node, entry) {
+      for (const param of entry.params || []) {
+        const key = param.key;
+        const descriptor = { key, kind: param.kind, min: param.min, max: param.max, options: param.options, default: param.default };
+        const label = nodeHumanLabel(key);
+        let widget = null;
+        if (param.kind === "bool") {
+          widget = node.addWidget("toggle", label, !!node.properties.params[key],
+            (value) => nodeSetParam(node, key, value), { on: "On", off: "Off" });
+        } else if (param.kind === "enum") {
+          widget = node.addWidget("combo", label, node.properties.params[key],
+            (value) => nodeSetParam(node, key, value), { values: (param.options || []).slice() });
+        } else if (param.kind === "int" || param.kind === "float") {
+          const options = { step: param.kind === "int" ? 1 : 0.01, precision: param.kind === "int" ? 0 : 3 };
+          if (param.min !== null && param.min !== undefined) options.min = Number(param.min);
+          if (param.max !== null && param.max !== undefined) options.max = Number(param.max);
+          widget = node.addWidget("number", label, Number(node.properties.params[key]) || 0,
+            (value) => nodeSetParam(node, key, value), options);
+        } else if (param.kind === "color") {
+          widget = node.addCustomWidget({
+            name: label, type: "ui_color", value: node.properties.params[key],
+            computeSize: (width) => [width, 26],
+            draw: (ctx, n, width, y) => nodeDrawColorWidget(ctx, n, width, y, key, label),
+            mouse: (event, pos, n) => nodeColorWidgetMouse(event, pos, n, key)
+          });
+        } else if (param.kind === "ramp") {
+          widget = node.addCustomWidget({
+            name: label, type: "ui_ramp", value: node.properties.params[key],
+            computeSize: (width) => [width, NODE_RAMP_WIDGET_HEIGHT],
+            draw: (ctx, n, width, y, height) => nodeDrawRampWidget(ctx, n, width, y, height, widget),
+            mouse: (event, pos, n) => nodeRampWidgetMouse(event, pos, n, widget)
+          });
+          widget.__rampWidget = true;
+        }
+        if (widget) widget.__paramKey = key;
+        void descriptor;
+      }
+      for (const input of entry.inputs || []) {
+        if (!input.widget) continue;
+        const key = input.key;
+        const options = { step: 0.01, precision: 3 };
+        if (input.min !== null && input.min !== undefined) options.min = Number(input.min);
+        if (input.max !== null && input.max !== undefined) options.max = Number(input.max);
+        const widget = node.addWidget("number", input.name || key, Number(node.properties.params[key]) || 0,
+          (value) => nodeSetParam(node, key, value), options);
+        widget.__paramKey = key;
+      }
+      if (entry.type === "input.button") {
+        const widget = node.addCustomWidget({
+          name: "Hold button", type: "ui_button", value: 0,
+          computeSize: (width) => [width, 30],
+          draw: (ctx, n, width, y, height) => nodeDrawButtonWidget(ctx, n, width, y, height),
+          mouse: (event, pos, n) => nodeButtonWidgetMouse(event, pos, n)
+        });
+        widget.__buttonWidget = true;
+        if ((node.properties.params.mode || "hold") === "toggle") widget.name = "Toggle button";
+      }
+      node.setSize(node.computeSize());
+    }
+
+    function nodeDrawColorWidget(ctx, node, width, y, key, label) {
+      const rgb = node.properties.params[key] || [1, 1, 1];
+      const barY = y + 4;
+      const barH = 18;
+      ctx.save();
+      ctx.fillStyle = "#0c0c10";
+      ctx.strokeStyle = "#33333c";
+      ctx.beginPath();
+      ctx.roundRect(14, barY, width - 28, barH, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = nodeRgbToCss(rgb, 1);
+      ctx.beginPath();
+      ctx.roundRect(15, barY + 1, width - 30, barH - 2, 3);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(0,0,0,0.55)";
+      ctx.stroke();
+      ctx.fillStyle = "#f4f4f5";
+      ctx.font = "11px Arial";
+      ctx.textAlign = "left";
+      ctx.fillText(label, 18, barY + 13);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "rgba(0,0,0,0.72)";
+      ctx.fillText(nodeRgbToHex(rgb), width - 22, barY + 13);
+      ctx.restore();
+    }
+
+    function nodeColorWidgetMouse(event, pos, node, key) {
+      if (event.type !== NODE_POINTER + "down" || event.button === 2) return false;
+      nodeOpenColorPicker(node.properties.params[key] || [0, 0, 0], (rgb) => {
+        node.properties.params[key] = rgb.slice(0, 3);
+        nodeQueueParam(node, key, rgb);
+      });
+      return true;
+    }
+
+    function nodeDrawRampWidget(ctx, node, width, y, height, widget) {
+      const params = node.properties.params;
+      const stops = Array.isArray(params.stops) ? params.stops : [];
+      const interpolation = params.interpolation || "linear";
+      const colorMode = params.color_mode || "rgb";
+      const hueInterp = params.hue_interp || "near";
+      const barX = 12;
+      const barY = y + 5;
+      const barH = 18;
+      const barW = Math.max(20, width - 24);
+      widget.__bar = { x: barX, y: barY, w: barW, h: barH };
+      ctx.save();
+      ctx.fillStyle = "#0b0b10";
+      ctx.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
+      const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+      for (const sample of nodeRampSamples(stops, interpolation, colorMode, hueInterp, 24)) {
+        grad.addColorStop(nodeClamp(sample.pos, 0, 1), nodeRgbToCss(sample.color, sample.alpha));
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(barX, barY, barW, barH);
+      ctx.strokeStyle = "#3f3f48";
+      ctx.strokeRect(barX - 0.5, barY - 0.5, barW + 1, barH + 1);
+      const selected = Math.max(0, Math.min(stops.length - 1, Number(node.__rampSelected) || 0));
+      stops.forEach((stop, index) => {
+        const x = barX + nodeClamp(Number(stop.pos) || 0, 0, 1) * barW;
+        ctx.beginPath();
+        ctx.moveTo(x, barY + barH + 1);
+        ctx.lineTo(x - 5, barY + barH + 8);
+        ctx.lineTo(x + 5, barY + barH + 8);
+        ctx.closePath();
+        ctx.fillStyle = nodeRgbToCss(stop.color || [0, 0, 0], stop.alpha === undefined ? 1 : stop.alpha);
+        ctx.fill();
+        ctx.strokeStyle = index === selected ? "#7dd3fc" : "rgba(255,255,255,0.55)";
+        ctx.lineWidth = index === selected ? 2 : 1;
+        ctx.stroke();
+      });
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#d4d4d8";
+      ctx.font = "11px Arial";
+      ctx.textAlign = "left";
+      const stop = stops[selected];
+      const text = stop
+        ? `Stop ${stops.length ? selected + 1 : 0}/${stops.length} · pos ${Number(stop.pos).toFixed(2)} · alpha ${Number(stop.alpha).toFixed(2)}`
+        : "Click the bar to add a stop";
+      ctx.fillText(text, barX, barY + barH + 27);
+      ctx.fillStyle = "#8b8b96";
+      ctx.font = "10px Arial";
+      ctx.fillText("Click to edit · drag markers to move", barX, barY + barH + 42);
+      ctx.restore();
+    }
+
+    function nodeRampWidgetMouse(event, pos, node, widget) {
+      const params = node.properties.params;
+      if (!Array.isArray(params.stops)) params.stops = nodeDeepCopy(nodeUi.catalogByType["color.ramp"].params.find((p) => p.key === "stops").default);
+      const stops = params.stops;
+      const bar = widget.__bar || { x: 12, y: (widget.last_y || 0) + 5, w: Math.max(20, node.size[0] - 24), h: 18 };
+      const x = pos[0], y = pos[1];
+      const inBar = x >= bar.x - 4 && x <= bar.x + bar.w + 4 && y >= bar.y - 4 && y <= bar.y + bar.h + 12;
+      if (event.type === NODE_POINTER + "down") {
+        if ((event.button !== undefined && event.button !== 0) || !inBar) return false;
+        const fac = nodeClamp((x - bar.x) / bar.w, 0, 1);
+        let nearest = -1, distance = Infinity;
+        stops.forEach((stop, index) => {
+          const d = Math.abs((bar.x + nodeClamp(Number(stop.pos) || 0, 0, 1) * bar.w) - x);
+          if (d < distance) { distance = d; nearest = index; }
+        });
+        if (nearest >= 0 && distance <= 8) {
+          node.__rampSelected = nearest;
+        } else {
+          if (stops.length >= 32) {
+            showNodeToast("A ramp can hold at most 32 stops.");
+            return true;
+          }
+          const value = nodeRampValueAt(stops, fac, params.interpolation || "linear", params.color_mode || "rgb", params.hue_interp || "near");
+          stops.push({ pos: fac, color: value.color, alpha: value.alpha });
+          node.__rampSelected = stops.length - 1;
+          nodeQueueParam(node, "stops", stops);
+        }
+        node.__rampDrag = node.__rampSelected;
+        openNodeRampEditor(node);
+        nodeRedraw();
+        return true;
+      }
+      if (event.type === NODE_POINTER + "move") {
+        if (node.__rampDrag === undefined || node.__rampDrag === null) return false;
+        const index = node.__rampDrag;
+        if (!stops[index]) return false;
+        stops[index].pos = nodeClamp((x - bar.x) / bar.w, 0, 1);
+        node.__rampSelected = index;
+        nodeQueueParam(node, "stops", stops);
+        if (nodeUi.rampNode === node) nodeRenderRampEditor();
+        return true;
+      }
+      if (event.type === NODE_POINTER + "up") {
+        if (node.__rampDrag === undefined || node.__rampDrag === null) return false;
+        const moved = stops[node.__rampDrag];
+        node.__rampDrag = null;
+        if (moved) {
+          const decorated = stops.map((stop, index) => ({ stop, index }));
+          decorated.sort((a, b) => Number(a.stop.pos) - Number(b.stop.pos) || a.index - b.index);
+          stops.length = 0;
+          for (const item of decorated) stops.push(item.stop);
+          node.__rampSelected = stops.indexOf(moved);
+          nodeQueueParam(node, "stops", stops);
+        }
+        if (nodeUi.rampNode === node) nodeRenderRampEditor();
+        return true;
+      }
+      return false;
+    }
+
+    function nodeDrawButtonWidget(ctx, node, width, y, height) {
+      const down = !!node.__buttonDown;
+      const toggle = (node.properties.params.mode || "hold") === "toggle";
+      const label = toggle ? (down ? "TOGGLE · ON" : "TOGGLE") : (down ? "HELD" : "HOLD");
+      const barY = y + 5;
+      const barH = Math.max(18, height - 10);
+      ctx.save();
+      ctx.fillStyle = down ? "rgba(14,165,233,0.42)" : "#17171d";
+      ctx.strokeStyle = down ? "#7dd3fc" : "#3a3a44";
+      ctx.lineWidth = down ? 2 : 1;
+      ctx.beginPath();
+      ctx.roundRect(14, barY, width - 28, barH, 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = down ? "#e0f2fe" : "#d4d4d8";
+      ctx.font = "11px Arial";
+      ctx.textAlign = "center";
+      ctx.fillText(label, width / 2, barY + barH / 2 + 4);
+      ctx.restore();
+    }
+
+    function nodeSendButton(node, down) {
+      const id = nodeOurId(node);
+      if (!id) return;
+      node.__buttonDown = !!down;
+      sendMsg({ type: "node_button", id, down: !!down });
+      nodeRedraw();
+    }
+
+    function nodePressButton(node) {
+      if (node.__buttonDown) return;
+      node.__buttonDownAt = Date.now();
+      nodeSendButton(node, true);
+      if ((node.properties.params.mode || "hold") === "toggle") {
+        clearTimeout(node.__buttonReleaseTimer);
+        node.__buttonReleaseTimer = setTimeout(() => nodeReleaseButton(node, true), 140);
+      }
+    }
+
+    function nodeReleaseButton(node, force) {
+      if (!node || !node.__buttonDown) return;
+      if (!force && (node.properties.params.mode || "hold") === "toggle") {
+        const elapsed = Date.now() - (node.__buttonDownAt || 0);
+        if (elapsed < 140) {
+          clearTimeout(node.__buttonReleaseTimer);
+          node.__buttonReleaseTimer = setTimeout(() => nodeReleaseButton(node, true), 140 - elapsed);
+          return;
+        }
+      }
+      clearTimeout(node.__buttonReleaseTimer);
+      node.__buttonReleaseTimer = null;
+      nodeSendButton(node, false);
+    }
+
+    function nodeButtonWidgetMouse(event, pos, node) {
+      const barY = (event.type === NODE_POINTER + "down" ? (node.widgets.find((w) => w.__buttonWidget)?.last_y || 0) : 0) + 5;
+      void barY;
+      if (event.type === NODE_POINTER + "down") {
+        if (event.button !== undefined && event.button !== 0) return false;
+        nodePressButton(node);
+        return true;
+      }
+      if (event.type === NODE_POINTER + "up" || event.type === NODE_POINTER + "leave") {
+        nodeReleaseButton(node, false);
+        return true;
+      }
+      if (event.type === NODE_POINTER + "move" && node.__buttonDown) {
+        if (pos[1] < 0 || pos[1] > node.size[1]) nodeReleaseButton(node, false);
+        return true;
+      }
+      return false;
+    }
+
+    function nodeReleaseAllButtons() {
+      if (!nodeUi.graph) return;
+      for (const node of nodeUi.graph._nodes || []) if (node.__buttonDown) nodeReleaseButton(node, true);
+    }
+
+    function nodeMakeClass(entry) {
+      function NodeType() {
+        this.title = entry.title;
+        this.properties = { ourId: 0, params: nodeEntryDefaults(entry) };
+        this.serialize_widgets = false;
+        for (const output of entry.outputs || []) this.addOutput(output.name, output.type);
+        for (const input of entry.inputs || []) this.addInput(input.name, input.type);
+        nodeAddWidgets(this, entry);
+        this.setSize(this.computeSize());
+      }
+      NodeType.title = entry.title;
+      NodeType.desc = `Light Controller ${entry.category} node`;
+      return NodeType;
+    }
+
+    function nodeRegisterCatalogTypes() {
+      if (!window.LiteGraph) return false;
+      LiteGraph.clearRegisteredTypes();
+      LiteGraph.auto_sort_node_types = true;
+      for (const entry of nodeUi.catalog || []) {
+        const ctor = nodeMakeClass(entry);
+        LiteGraph.registerNodeType(entry.type, ctor);
+        ctor.category = entry.category;
+        ctor.title = entry.title;
+      }
+      return true;
+    }
+
+    function nodePatchLiteGraphOnce() {
+      if (!window.LiteGraph || LiteGraph.__lightControllerPatched) return;
+      LiteGraph.__lightControllerPatched = true;
+      const originalValid = LiteGraph.isValidConnection;
+      LiteGraph.isValidConnection = function (a, b) {
+        if (a === "float" && b === "color") return true;
+        if (a === "color" && b === "float") return false;
+        return originalValid.apply(this, arguments);
+      };
+      const originalConnect = LiteGraph.LGraphNode.prototype.connect;
+      LiteGraph.LGraphNode.prototype.connect = function (slot, targetNode, targetSlot) {
+        const output = this.outputs && this.outputs[slot];
+        let index = targetSlot;
+        if (typeof index === "string" && targetNode && targetNode.findInputSlot) {
+          index = targetNode.findInputSlot(index);
+        }
+        const input = targetNode && targetNode.inputs && targetNode.inputs[index];
+        if (output && input && output.type === "color" && input.type === "float") {
+          showNodeToast("Color output cannot feed a Float input. Use Separate RGB.");
+          return null;
+        }
+        return originalConnect.apply(this, arguments);
+      };
+      LiteGraph.LGraphCanvas.link_type_colors["float"] = "#a1a1aa";
+      LiteGraph.LGraphCanvas.link_type_colors["color"] = "#eab308";
+    }
+
+    function ensureNodeEditor() {
+      if (nodeUi.editor || MODE_LOCKED) return;
+      if (!nodeUi.catalog || !window.LiteGraph) return;
+      try {
+        nodePatchLiteGraphOnce();
+        if (!nodeRegisterCatalogTypes()) return;
+        const el = document.getElementById("nodeCanvas");
+        const wrap = document.querySelector(".node-canvas-wrap");
+        if (!el || !wrap) return;
+        const graph = new LiteGraph.LGraph();
+        const canvas = new LiteGraph.LGraphCanvas(el, graph, { skip_render: true });
+        canvas.bgcanvas = el;
+        canvas.bgctx = canvas.ctx;
+        canvas.clear_background = true;
+        canvas.clear_background_color = "#0b0b10";
+        canvas.show_info = false;
+        canvas.render_canvas_border = false;
+        canvas.allow_searchbox = true;
+        canvas.allow_dragcanvas = true;
+        canvas.default_connection_color_byType = { float: "#a1a1aa", color: "#eab308" };
+        canvas.default_connection_color_byTypeOff = { float: "#63636b", color: "#8a6d13" };
+        canvas.onNodeMoved = () => scheduleNodeStructural();
+        canvas.onNodeSelected = (selected) => {
+          if (nodeUi.rampNode && selected !== nodeUi.rampNode) closeNodeRampEditor();
+        };
+        canvas.onSelectionChange = (selected) => {
+          if (!nodeUi.rampNode) return;
+          const list = selected ? Object.values(selected) : [];
+          if (!list.includes(nodeUi.rampNode)) closeNodeRampEditor();
+        };
+        graph.onNodeAdded = (node) => {
+          nodeEnsureIdentity(node);
+          if (!nodeUi.loading) scheduleNodeStructural();
+        };
+        graph.onNodeRemoved = (node) => {
+          if (node.__buttonDown) nodeReleaseButton(node, true);
+          if (nodeUi.rampNode === node) closeNodeRampEditor();
+          if (!nodeUi.loading) scheduleNodeStructural();
+        };
+        graph.onConnectionChange = () => {
+          if (!nodeUi.loading) scheduleNodeStructural();
+        };
+        nodeUi.editor = true;
+        nodeUi.el = el;
+        nodeUi.wrap = wrap;
+        nodeUi.graph = graph;
+        nodeUi.canvas = canvas;
+        nodeUi.dpr = window.devicePixelRatio || 1;
+        nodeUi.graphInfoEl = document.getElementById("nodeGraphInfo");
+        if (!nodeUi.resizeHooked) {
+          nodeUi.resizeHooked = true;
+          window.addEventListener("resize", () => {
+            if (nodeUi.editor && activeTab === "node") resizeNodeCanvas();
+          }, { passive: true });
+          if ("ResizeObserver" in window) {
+            nodeUi.resizeObserver = new ResizeObserver(() => {
+              if (nodeUi.editor && activeTab === "node") resizeNodeCanvas();
+            });
+            nodeUi.resizeObserver.observe(wrap);
+          }
+        }
+        el.addEventListener("keydown", (event) => {
+          if (event.key === "Home") {
+            event.preventDefault();
+            fitNodeView();
+          }
+        });
+        resizeNodeCanvas();
+        if (nodeUi.lastSnapshot && nodeUi.lastSnapshot.graph) {
+          nodeLoadGraphFrom(nodeUi.lastSnapshot.graph, nodeUi.lastSnapshot.graph_rev, true, {});
+        } else {
+          nodeUpdateGraphInfo();
+        }
+      } catch (err) {
+        nodeUi.editor = false;
+        nodeUi.canvas = null;
+        nodeUi.graph = null;
+        showNodeError(`Node editor failed to start: ${err && err.message ? err.message : err}`);
+      }
+    }
+
+    function resizeNodeCanvas() {
+      if (!nodeUi.editor || !nodeUi.el || !nodeUi.canvas) return;
+      const rect = nodeUi.el.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return;
+      const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+      const width = Math.max(1, Math.round(rect.width * dpr));
+      const height = Math.max(1, Math.round(rect.height * dpr));
+      nodeUi.canvas.resize(width, height);
+      nodeUi.dpr = dpr;
+      // LiteGraph resets the context transform every frame, so fold the
+      // devicePixelRatio into its graph->canvas transform instead of using a
+      // base transform. Mouse mapping stays in CSS pixels and lines up.
+      const ds = nodeUi.canvas.ds;
+      if (!ds.__lcDprPatched) {
+        ds.__lcDprPatched = true;
+        ds.toCanvasContext = function (ctx) {
+          const factor = this.__lcDpr || 1;
+          ctx.scale(this.scale * factor, this.scale * factor);
+          ctx.translate(this.offset[0], this.offset[1]);
+        };
+      }
+      ds.__lcDpr = dpr;
+      nodeUi.canvas.setDirty(true, true);
+    }
+
+    function nodeTabActivated() {
+      if (MODE_LOCKED) return;
+      ensureNodeEditor();
+      if (!nodeUi.editor) return;
+      resizeNodeCanvas();
+      nodeUi.canvas.startRendering();
+      nodeSetStatus(nodeUi.lastStatus.enabled, nodeUi.lastStatus.fault, nodeUi.lastStatus.guard);
+      if (nodeUi.loadedRev === null && nodeUi.lastSnapshot && nodeUi.lastSnapshot.graph) {
+        nodeLoadGraphFrom(nodeUi.lastSnapshot.graph, nodeUi.lastSnapshot.graph_rev, true, {});
+      }
+      nodeUpdateGraphInfo();
+      nodeUi.canvas.setDirty(true, true);
+    }
+
+    function nodeTabHidden() {
+      if (nodeUi.canvas) nodeUi.canvas.stopRendering();
+      hideNodeExamplesMenu();
+    }
+
+    function nodeLoadGraphFrom(data, rev, fit, options) {
+      if (!nodeUi.editor || !data || !Array.isArray(data.nodes)) return false;
+      const opts = options || {};
+      const graph = nodeUi.graph;
+      nodeReleaseAllButtons();
+      nodeUi.loading = true;
+      try {
+        graph.clear();
+        closeNodeRampEditor();
+        const byId = Object.create(null);
+        for (const item of data.nodes) {
+          if (!item || typeof item !== "object") continue;
+          const entry = nodeUi.catalogByType[item.type];
+          if (!entry) continue;
+          const node = LiteGraph.createNode(item.type);
+          if (!node) continue;
+          let wanted = Number.isInteger(item.id) && item.id > 0 ? item.id : nodeNextId();
+          if (byId[wanted]) wanted = nodeNextId();
+          node.properties.ourId = wanted;
+          node.properties.params = nodeMergeParams(entry, item.params);
+          nodeSyncWidgets(node);
+          node.pos = [Number(item.x) || 0, Number(item.y) || 0];
+          node.id = wanted;
+          graph.add(node);
+          byId[nodeOurId(node)] = node;
+        }
+        for (const link of data.links || []) {
+          if (!link || !Array.isArray(link.from) || !Array.isArray(link.to)) continue;
+          const origin = byId[link.from[0]];
+          const target = byId[link.to[0]];
+          if (!origin || !target) continue;
+          const fromSlot = Number(link.from[1]);
+          const toSlot = Number(link.to[1]);
+          if (!Number.isInteger(fromSlot) || !Number.isInteger(toSlot)) continue;
+          origin.connect(fromSlot, target, toSlot);
+        }
+        if (rev !== null && rev !== undefined) {
+          nodeUi.loadedRev = rev;
+          nodeUi.serverRev = rev;
+        }
+        nodeUi.dirty = !!opts.dirty;
+        nodeUi.notApplied = !!opts.notApplied;
+        nodeUi.lastSentSignature = "";
+        nodeUi.structuralPending = false;
+        if (nodeUi.structuralTimer) {
+          clearTimeout(nodeUi.structuralTimer);
+          nodeUi.structuralTimer = null;
+        }
+      } finally {
+        nodeUi.loading = false;
+      }
+      nodeUi.canvas.selected_nodes = {};
+      if (nodeUi.graph) nodeUi.graph.updateExecutionOrder();
+      if (fit) fitNodeView();
+      hideNodeBanner();
+      nodeUpdateGraphInfo();
+      nodeRedraw();
+      return true;
+    }
+
+    function nodeBuildGraph() {
+      const nodes = [];
+      const links = [];
+      if (!nodeUi.graph) return { version: 1, nodes, links };
+      const list = nodeUi.graph._nodes || [];
+      for (const node of list) {
+        const id = nodeOurId(node);
+        if (!id) continue;
+        nodes.push({
+          id,
+          type: node.type,
+          x: Math.round(Number(node.pos[0]) || 0),
+          y: Math.round(Number(node.pos[1]) || 0),
+          params: nodeDeepCopy(node.properties.params || {})
+        });
+      }
+      for (const node of list) {
+        const targetId = nodeOurId(node);
+        if (!targetId || !node.inputs) continue;
+        for (let slot = 0; slot < node.inputs.length; slot++) {
+          const input = node.inputs[slot];
+          if (!input || input.link === null || input.link === undefined) continue;
+          const link = nodeUi.graph.links[input.link];
+          if (!link) continue;
+          const origin = nodeUi.graph.getNodeById(link.origin_id);
+          const originId = origin ? nodeOurId(origin) : null;
+          if (!originId) continue;
+          links.push({
+            from: [originId, Number(link.origin_slot)],
+            to: [targetId, slot]
+          });
+        }
+      }
+      return { version: 1, nodes, links };
+    }
+
+    function scheduleNodeStructural() {
+      if (!nodeUi.editor || nodeUi.loading) return;
+      nodeUi.dirty = true;
+      nodeUpdateGraphInfo();
+      if (nodeUi.structuralTimer) clearTimeout(nodeUi.structuralTimer);
+      nodeUi.structuralTimer = setTimeout(() => {
+        nodeUi.structuralTimer = null;
+        nodeSendGraphNow();
+      }, 400);
+    }
+
+    function nodeSendGraphNow() {
+      if (!nodeUi.editor) return;
+      const graph = nodeBuildGraph();
+      nodeUi.lastSentSignature = JSON.stringify(graph);
+      nodeUi.structuralPending = true;
+      if (!sendMsg({ type: "set_node_graph", graph })) {
+        nodeUi.structuralPending = false;
+        showNodeError("Not connected — the editor changes are not applied.");
+        return;
+      }
+      nodeUpdateGraphInfo();
+    }
+
+    function nodeUpdateCounts() {
+      const counts = document.getElementById("nodeCounts");
+      if (!counts) return;
+      let nodeCount = 0;
+      let linkCount = 0;
+      if (nodeUi.graph) {
+        nodeCount = (nodeUi.graph._nodes || []).length;
+        linkCount = Object.keys(nodeUi.graph.links || {}).length;
+      } else if (nodeUi.lastSnapshot && nodeUi.lastSnapshot.graph) {
+        nodeCount = (nodeUi.lastSnapshot.graph.nodes || []).length;
+        linkCount = (nodeUi.lastSnapshot.graph.links || []).length;
+      }
+      counts.textContent = `${nodeCount} node${nodeCount === 1 ? "" : "s"} · ${linkCount} link${linkCount === 1 ? "" : "s"}`;
+    }
+
+    function nodeUpdateGraphInfo() {
+      nodeUpdateCounts();
+      const info = document.getElementById("nodeGraphInfo");
+      if (!info) return;
+      if (!nodeUi.editor) {
+        info.textContent = nodeUi.catalog ? "Open the tab to start the editor." : "Waiting for the node catalog...";
+        return;
+      }
+      const rev = nodeUi.loadedRev === null || nodeUi.loadedRev === undefined ? "?" : nodeUi.loadedRev;
+      let stateText = "applied";
+      if (nodeUi.dirty) stateText = "changes not applied";
+      else if (nodeUi.notApplied) stateText = "not applied";
+      else if (nodeUi.structuralPending) stateText = "applying...";
+      info.textContent = `Graph rev ${rev} · ${stateText}`;
+    }
+
+    function fitNodeView() {
+      if (!nodeUi.canvas || !nodeUi.graph) return;
+      const nodes = nodeUi.graph._nodes || [];
+      const canvas = nodeUi.canvas;
+      if (!nodes.length) {
+        canvas.ds.scale = 1;
+        canvas.ds.offset = [40, 40];
+        canvas.setDirty(true, true);
+        return;
+      }
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const node of nodes) {
+        const title = LiteGraph.NODE_TITLE_HEIGHT || 20;
+        minX = Math.min(minX, Number(node.pos[0]) || 0);
+        minY = Math.min(minY, (Number(node.pos[1]) || 0) - title);
+        maxX = Math.max(maxX, (Number(node.pos[0]) || 0) + Number(node.size[0] || 0));
+        maxY = Math.max(maxY, (Number(node.pos[1]) || 0) + Number(node.size[1] || 0));
+      }
+      const rect = nodeUi.el.getBoundingClientRect();
+      const width = Math.max(200, rect.width || 800);
+      const height = Math.max(150, rect.height || 600);
+      const help = document.querySelector(".node-help");
+      const helpHeight = help && getComputedStyle(help).display !== "none"
+        ? help.getBoundingClientRect().height + 10
+        : 0;
+      const usableHeight = Math.max(120, height - helpHeight);
+      const pad = 42;
+      const graphW = Math.max(1, maxX - minX);
+      const graphH = Math.max(1, maxY - minY);
+      const scale = nodeClamp(Math.min((width - pad * 2) / graphW, (usableHeight - pad * 2) / graphH), 0.2, 1.4);
+      canvas.ds.scale = scale;
+      canvas.ds.offset = [pad / scale - minX, pad / scale - minY];
+      canvas.setDirty(true, true);
+    }
+
+    function nodeSetStatus(enabled, fault, guard) {
+      const on = !!enabled;
+      const faultText = typeof fault === "string" && fault ? fault : null;
+      const limiting = !!guard;
+      nodeUi.lastStatus = { enabled: on, fault: faultText, guard: limiting };
+      const key = `${on ? 1 : 0}|${faultText || ""}|${limiting ? 1 : 0}`;
+      if (key === nodeUi.statusKey) return;
+      nodeUi.statusKey = key;
+      const pill = document.getElementById("nodeStatusPill");
+      const power = document.getElementById("nodePowerBtn");
+      const powerText = document.getElementById("nodePowerText");
+      if (power) power.setAttribute("aria-pressed", on ? "true" : "false");
+      if (powerText) powerText.textContent = on ? "Nodes ON" : "Nodes OFF";
+      if (!pill) return;
+      pill.title = faultText || "";
+      if (faultText) {
+        pill.className = "node-status is-fault";
+        pill.textContent = `FAULT: ${faultText}`;
+      } else if (!on) {
+        pill.className = "node-status is-off";
+        pill.textContent = "OFF";
+      } else if (limiting) {
+        pill.className = "node-status is-warn";
+        pill.textContent = "LIMITING";
+        pill.title = "The flash guard is limiting brightness.";
+      } else {
+        pill.className = "node-status is-on";
+        pill.textContent = "ON";
+      }
+    }
+
+    function nodeSetFlashLimit(value) {
+      const el = document.getElementById("nodeFlashLimit");
+      if (!el) return;
+      if (typeof value === "number" && value > 0) el.textContent = Number(value).toFixed(1);
+      else el.textContent = "disabled";
+    }
+
+    function showNodeBanner(kind, text, action) {
+      const banner = document.getElementById("nodeBanner");
+      const label = document.getElementById("nodeBannerText");
+      const button = document.getElementById("nodeBannerAction");
+      if (!banner || !label) return;
+      banner.className = `node-banner ${kind}`;
+      banner.hidden = false;
+      label.textContent = text;
+      nodeUi.bannerAction = action || null;
+      if (button) {
+        button.hidden = !action;
+        button.textContent = action === "reload" ? "Reload" : "Retry";
+      }
+    }
+
+    function hideNodeBanner() {
+      const banner = document.getElementById("nodeBanner");
+      if (banner) banner.hidden = true;
+      nodeUi.bannerAction = null;
+    }
+
+    function showNodeError(text) {
+      showNodeBanner("is-error", text, null);
+      nodeUpdateGraphInfo();
+    }
+
+    function showNodeChanged() {
+      showNodeBanner("is-changed", "Graph changed elsewhere. Reload the running graph.", "reload");
+    }
+
+    function nodeBannerAction() {
+      if (nodeUi.bannerAction === "reload") revertNodeGraph();
+    }
+
+    function showNodeToast(text, info) {
+      const toast = document.getElementById("nodeToast");
+      if (!toast) return;
+      toast.textContent = text;
+      toast.className = `node-toast${info ? " is-info" : ""}`;
+      toast.hidden = false;
+      if (nodeUi.toastTimer) clearTimeout(nodeUi.toastTimer);
+      nodeUi.toastTimer = setTimeout(() => {
+        nodeUi.toastTimer = null;
+        toast.hidden = true;
+      }, 2800);
+    }
+
+    function nodeUiOnSnapshot(nodes, msg) {
+      if (!nodes || typeof nodes !== "object") return;
+      if (Array.isArray(nodes.catalog)) {
+        nodeUi.catalog = nodes.catalog;
+        nodeUi.catalogByType = Object.create(null);
+        for (const entry of nodes.catalog) {
+          if (entry && entry.type) nodeUi.catalogByType[entry.type] = entry;
+        }
+      }
+      nodeSetFlashLimit(nodes.max_flash_hz);
+      nodeSetStatus(nodes.enabled, nodes.fault, nodes.guard_active);
+      if (nodes.graph && typeof nodes.graph === "object") {
+        nodeUi.lastSnapshot = { graph: nodes.graph, graph_rev: nodes.graph_rev };
+      }
+      if (activeTab === "node" && !MODE_LOCKED && nodeUi.catalog) ensureNodeEditor();
+      if (!nodeUi.editor) {
+        nodeUpdateGraphInfo();
+        return;
+      }
+      if (nodeUi.loadedRev === null || nodeUi.loadedRev === undefined) {
+        if (nodes.graph) nodeLoadGraphFrom(nodes.graph, nodes.graph_rev, true, {});
+      } else if (nodes.graph_rev !== nodeUi.loadedRev) {
+        nodeUi.serverRev = nodes.graph_rev;
+        showNodeChanged();
+      }
+      nodeUpdateGraphInfo();
+      void msg;
+    }
+
+    function nodeUiOnTelemetry(msg) {
+      if (!msg || typeof msg !== "object") return;
+      if (typeof msg.nodes_enabled === "boolean" ||
+          typeof msg.nodes_fault === "string" ||
+          typeof msg.nodes_guard === "boolean") {
+        nodeSetStatus(msg.nodes_enabled, msg.nodes_fault, msg.nodes_guard);
+      }
+    }
+
+    function nodeUiOnGraphResult(msg) {
+      if (!msg) return;
+      if (msg.ok) {
+        if (Number.isInteger(msg.graph_rev)) {
+          nodeUi.loadedRev = msg.graph_rev;
+          nodeUi.serverRev = msg.graph_rev;
+        }
+        nodeUi.structuralPending = false;
+        const current = nodeUi.editor ? JSON.stringify(nodeBuildGraph()) : "";
+        if (!nodeUi.structuralTimer && current === nodeUi.lastSentSignature) {
+          nodeUi.dirty = false;
+          nodeUi.notApplied = false;
+        }
+        hideNodeBanner();
+      } else {
+        nodeUi.structuralPending = false;
+        nodeUi.notApplied = true;
+        showNodeError(msg.error || "The server rejected the graph.");
+      }
+      nodeUpdateGraphInfo();
+      nodeRedraw();
+    }
+
+    function nodeUiOnGraphChanged(msg) {
+      if (!msg || !Number.isInteger(msg.graph_rev)) return;
+      if (msg.graph_rev === nodeUi.loadedRev) return;
+      nodeUi.serverRev = msg.graph_rev;
+      showNodeChanged();
+    }
+
+    function nodeUiOnGraphReply(msg) {
+      if (!msg || !msg.graph) return;
+      if (!nodeUi.editor && activeTab === "node" && nodeUi.catalog) ensureNodeEditor();
+      if (!nodeUi.editor) {
+        nodeUi.lastSnapshot = { graph: msg.graph, graph_rev: msg.graph_rev };
+        return;
+      }
+      nodeLoadGraphFrom(msg.graph, msg.graph_rev, true, {});
+    }
+
+    function nodeUiOnRemoteParam(msg) {
+      if (!msg || !nodeUi.editor) return;
+      const node = nodeFindByOurId(Number(msg.id));
+      if (!node) return;
+      const entry = nodeUi.catalogByType[node.type];
+      const key = String(msg.key || "");
+      if (!entry) return;
+      node.properties.params[key] = nodeSanitizeValue(entry, key, msg.value);
+      nodeSyncWidgets(node);
+      if (nodeUi.rampNode === node) nodeRenderRampEditor();
+      nodeRedraw();
+    }
+
+    function toggleNodesEnabled() {
+      const next = !nodeUi.lastStatus.enabled;
+      // The switch follows server telemetry (30 Hz) instead of flipping
+      // optimistically, so frames that were already in flight cannot make the
+      // button visibly bounce back after a click.
+      if (!sendMsg({ type: "set_nodes_enabled", enabled: next })) {
+        showNodeToast("Not connected.", true);
+      }
+    }
+
+    function validateImportedNodeGraph(data) {
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("The file is not a graph object.");
+      if (data.version !== 1) throw new Error("The graph file must have version 1.");
+      if (!Array.isArray(data.nodes) || !Array.isArray(data.links)) throw new Error("The graph needs nodes and links arrays.");
+      if (data.nodes.length > 128) throw new Error("A graph can hold at most 128 nodes.");
+      if (data.links.length > 512) throw new Error("A graph can hold at most 512 links.");
+      const ids = new Set();
+      for (const node of data.nodes) {
+        if (!node || typeof node.type !== "string" || !nodeUi.catalogByType[node.type]) {
+          throw new Error(`Unknown node type: ${node && node.type ? node.type : "(missing)"}`);
+        }
+        if (!Number.isInteger(node.id) || node.id < 1 || node.id > 100000) {
+          throw new Error("Every node needs an integer id between 1 and 100000.");
+        }
+        if (ids.has(node.id)) throw new Error(`Duplicate node id: ${node.id}`);
+        ids.add(node.id);
+      }
+      for (const link of data.links) {
+        if (!link || !Array.isArray(link.from) || !Array.isArray(link.to) ||
+            link.from.length < 2 || link.to.length < 2 ||
+            !Number.isInteger(link.from[0]) || !Number.isInteger(link.from[1]) ||
+            !Number.isInteger(link.to[0]) || !Number.isInteger(link.to[1])) {
+          throw new Error("Every link needs integer [node, slot] pairs.");
+        }
+        if (!ids.has(link.from[0]) || !ids.has(link.to[0])) {
+          throw new Error("A link references a node that is not in the file.");
+        }
+      }
+      return true;
+    }
+
+    function handleNodeImportFile(event) {
+      const input = event && event.target;
+      const file = input && input.files && input.files[0];
+      if (file) {
+        file.text().then((text) => {
+          let data;
+          try {
+            data = JSON.parse(text);
+          } catch (err) {
+            showNodeError(`Could not parse "${file.name}": ${err.message}`);
+            return;
+          }
+          try {
+            validateImportedNodeGraph(data);
+          } catch (err) {
+            showNodeError(err.message);
+            return;
+          }
+          ensureNodeEditor();
+          if (!nodeLoadGraphFrom(data, null, true, { dirty: true })) {
+            showNodeError("The editor is not ready yet.");
+            return;
+          }
+          nodeSendGraphNow();
+          showNodeToast(`Imported ${data.nodes.length} nodes from "${file.name}".`, true);
+        }).catch((err) => showNodeError(`Could not read "${file.name}": ${err.message}`));
+      }
+      if (input) input.value = "";
+    }
+
+    function exportNodeGraph() {
+      ensureNodeEditor();
+      let graph = null;
+      if (nodeUi.editor) graph = nodeBuildGraph();
+      else if (nodeUi.lastSnapshot && nodeUi.lastSnapshot.graph) graph = nodeUi.lastSnapshot.graph;
+      if (!graph) {
+        showNodeToast("No graph is loaded yet.", true);
+        return;
+      }
+      const blob = new Blob([JSON.stringify(graph, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "nodes.json";
+      a.click();
+      URL.revokeObjectURL(url);
+      showNodeToast("Exported the editor graph to nodes.json.", true);
+    }
+
+    function revertNodeGraph() {
+      hideNodeBanner();
+      ensureNodeEditor();
+      if (!nodeUi.editor) return;
+      if (!sendMsg({ type: "get_node_graph" })) {
+        if (nodeUi.lastSnapshot && nodeUi.lastSnapshot.graph) {
+          nodeLoadGraphFrom(nodeUi.lastSnapshot.graph, nodeUi.lastSnapshot.graph_rev, true, {});
+          showNodeToast("Not connected; reloaded the last snapshot.", true);
+        } else {
+          showNodeError("Not connected.");
+        }
+      }
+    }
+
+    function hideNodeExamplesMenu() {
+      const menu = document.getElementById("nodeExamplesMenu");
+      const button = document.getElementById("nodeExamplesBtn");
+      if (menu) menu.hidden = true;
+      if (button) button.setAttribute("aria-expanded", "false");
+      nodeUi.examplesOpen = false;
+    }
+
+    function renderNodeExamplesMenu() {
+      const menu = document.getElementById("nodeExamplesMenu");
+      if (!menu) return;
+      menu.textContent = "";
+      if (!NODE_EXAMPLES.length) {
+        const note = document.createElement("div");
+        note.className = "node-menu-note";
+        note.textContent = "No examples available yet.";
+        menu.appendChild(note);
+        return;
+      }
+      for (const example of NODE_EXAMPLES) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("role", "menuitem");
+        button.textContent = example.title || "Untitled example";
+        button.addEventListener("click", () => {
+          hideNodeExamplesMenu();
+          loadNodeExample(example);
+        });
+        menu.appendChild(button);
+      }
+    }
+
+    function toggleNodeExamplesMenu(event) {
+      if (event) event.stopPropagation();
+      const menu = document.getElementById("nodeExamplesMenu");
+      const button = document.getElementById("nodeExamplesBtn");
+      if (!menu || !button) return;
+      if (!menu.hidden) {
+        hideNodeExamplesMenu();
+        return;
+      }
+      renderNodeExamplesMenu();
+      menu.hidden = false;
+      button.setAttribute("aria-expanded", "true");
+      nodeUi.examplesOpen = true;
+    }
+
+    function loadNodeExample(example) {
+      if (!example || !example.graph) return;
+      ensureNodeEditor();
+      if (!nodeUi.editor) return;
+      try {
+        validateImportedNodeGraph(example.graph);
+      } catch (err) {
+        showNodeError(err.message);
+        return;
+      }
+      nodeLoadGraphFrom(example.graph, null, true, { dirty: true });
+      nodeSendGraphNow();
+      showNodeToast(`Loaded the "${example.title}" example.`, true);
+    }
+
+    function nodeSetupRampControls() {
+      if (nodeUi.rampControlsReady) return;
+      nodeUi.rampControlsReady = true;
+      const interp = document.getElementById("nodeRampInterp");
+      const mode = document.getElementById("nodeRampMode");
+      const hue = document.getElementById("nodeRampHue");
+      const preset = document.getElementById("nodeRampPreset");
+      const pos = document.getElementById("nodeRampPos");
+      const alpha = document.getElementById("nodeRampAlpha");
+      if (interp) interp.addEventListener("change", () => {
+        if (nodeUi.rampNode) nodeSetParam(nodeUi.rampNode, "interpolation", interp.value);
+      });
+      if (mode) mode.addEventListener("change", () => {
+        if (nodeUi.rampNode) nodeSetParam(nodeUi.rampNode, "color_mode", mode.value);
+      });
+      if (hue) hue.addEventListener("change", () => {
+        if (nodeUi.rampNode) nodeSetParam(nodeUi.rampNode, "hue_interp", hue.value);
+      });
+      if (preset) preset.addEventListener("change", () => {
+        const node = nodeUi.rampNode;
+        if (!node || !preset.value) return;
+        const entry = nodeUi.catalogByType["color.ramp"];
+        const source = entry && entry.presets ? entry.presets[preset.value] : null;
+        if (!source) return;
+        node.properties.params.stops = nodeDeepCopy(source.stops);
+        node.properties.params.interpolation = source.interpolation || "linear";
+        node.properties.params.color_mode = source.color_mode || "rgb";
+        node.properties.params.hue_interp = source.hue_interp || "near";
+        node.__rampSelected = 0;
+        nodeSyncWidgets(node);
+        for (const key of ["stops", "interpolation", "color_mode", "hue_interp"]) {
+          nodeQueueParam(node, key, node.properties.params[key]);
+        }
+        nodeRenderRampEditor();
+        nodeRedraw();
+      });
+      const livePos = () => {
+        const node = nodeUi.rampNode;
+        if (!node) return;
+        const stops = node.properties.params.stops || [];
+        const stop = stops[node.__rampSelected || 0];
+        if (!stop) return;
+        stop.pos = nodeClamp(Number(pos.value) || 0, 0, 1);
+        nodeQueueParam(node, "stops", stops);
+        const preview = document.getElementById("nodeRampPreview");
+        if (preview) preview.style.background = nodeRampCss(stops, node.properties.params.interpolation, node.properties.params.color_mode, node.properties.params.hue_interp);
+        nodeRedraw();
+      };
+      const liveAlpha = () => {
+        const node = nodeUi.rampNode;
+        if (!node) return;
+        const stops = node.properties.params.stops || [];
+        const stop = stops[node.__rampSelected || 0];
+        if (!stop) return;
+        stop.alpha = nodeClamp(Number(alpha.value) || 0, 0, 1);
+        nodeQueueParam(node, "stops", stops);
+        const preview = document.getElementById("nodeRampPreview");
+        if (preview) preview.style.background = nodeRampCss(stops, node.properties.params.interpolation, node.properties.params.color_mode, node.properties.params.hue_interp);
+        const swatch = document.getElementById("nodeRampSwatch");
+        if (swatch) swatch.style.background = nodeRgbToCss(stop.color, stop.alpha);
+        nodeRedraw();
+      };
+      if (pos) {
+        pos.addEventListener("input", livePos);
+        pos.addEventListener("change", () => nodeRenderRampEditor());
+      }
+      if (alpha) {
+        alpha.addEventListener("input", liveAlpha);
+        alpha.addEventListener("change", () => nodeRenderRampEditor());
+      }
+    }
+
+    function openNodeRampEditor(node) {
+      nodeUi.rampNode = node;
+      if (!Number.isInteger(node.__rampSelected)) node.__rampSelected = 0;
+      // Select the node before LiteGraph's widget click handler gets to its
+      // select/deselect pass, otherwise the selection callback sees an empty
+      // list for a moment and closes this overlay right after opening it.
+      if (nodeUi.canvas && nodeUi.graph) nodeUi.canvas.selectNodes([node], true);
+      const editor = document.getElementById("nodeRampEditor");
+      if (editor) editor.hidden = false;
+      nodeRenderRampEditor();
+    }
+
+    function closeNodeRampEditor() {
+      nodeUi.rampNode = null;
+      const editor = document.getElementById("nodeRampEditor");
+      if (editor) editor.hidden = true;
+      if (nodeUi.colorInput) {
+        try { nodeUi.colorInput.remove(); } catch (err) {}
+        nodeUi.colorInput = null;
+      }
+    }
+
+    function nodeRenderRampEditor() {
+      const node = nodeUi.rampNode;
+      if (!node) return;
+      const params = node.properties.params;
+      const stops = Array.isArray(params.stops) ? params.stops : [];
+      let selected = Number(node.__rampSelected) || 0;
+      selected = nodeClamp(selected, 0, Math.max(0, stops.length - 1));
+      node.__rampSelected = selected;
+      const preview = document.getElementById("nodeRampPreview");
+      if (preview) {
+        preview.style.background = nodeRampCss(stops, params.interpolation || "linear", params.color_mode || "rgb", params.hue_interp || "near");
+      }
+      const list = document.getElementById("nodeRampStops");
+      if (list) {
+        list.textContent = "";
+        stops.forEach((stop, index) => {
+          const row = document.createElement("div");
+          row.className = `node-ramp-stop${index === selected ? " is-selected" : ""}`;
+          row.setAttribute("role", "listitem");
+          row.addEventListener("click", () => {
+            node.__rampSelected = index;
+            nodeRenderRampEditor();
+            nodeRedraw();
+          });
+          const chip = document.createElement("span");
+          chip.className = "node-ramp-chip";
+          chip.style.background = nodeRgbToCss(stop.color, stop.alpha);
+          const pos = document.createElement("span");
+          pos.className = "node-ramp-pos";
+          pos.textContent = `pos ${Number(stop.pos).toFixed(3)}`;
+          const alpha = document.createElement("span");
+          alpha.className = "node-ramp-alpha";
+          alpha.textContent = `A ${Number(stop.alpha).toFixed(2)}`;
+          row.append(chip, pos, alpha);
+          list.appendChild(row);
+        });
+      }
+      const stop = stops[selected];
+      const swatch = document.getElementById("nodeRampSwatch");
+      if (swatch) swatch.style.background = stop ? nodeRgbToCss(stop.color, stop.alpha) : "#000";
+      const posInput = document.getElementById("nodeRampPos");
+      const alphaInput = document.getElementById("nodeRampAlpha");
+      if (posInput && stop) posInput.value = Number(stop.pos).toFixed(3);
+      if (alphaInput && stop) alphaInput.value = Number(stop.alpha).toFixed(2);
+      const deleteBtn = document.getElementById("nodeRampDelete");
+      if (deleteBtn) deleteBtn.disabled = stops.length <= 2;
+      const interp = document.getElementById("nodeRampInterp");
+      const mode = document.getElementById("nodeRampMode");
+      const hue = document.getElementById("nodeRampHue");
+      if (interp) interp.value = params.interpolation || "linear";
+      if (mode) mode.value = params.color_mode || "rgb";
+      if (hue) hue.value = params.hue_interp || "near";
+      const preset = document.getElementById("nodeRampPreset");
+      if (preset) {
+        if (!preset.options.length) {
+          const first = document.createElement("option");
+          first.value = "";
+          first.textContent = "Choose preset...";
+          preset.appendChild(first);
+          const entry = nodeUi.catalogByType["color.ramp"];
+          for (const name of Object.keys(entry && entry.presets ? entry.presets : {})) {
+            const option = document.createElement("option");
+            option.value = name;
+            option.textContent = name;
+            preset.appendChild(option);
+          }
+        }
+        preset.value = "";
+      }
+      const hint = document.getElementById("nodeRampHint");
+      if (hint) hint.textContent = stops.length >= 32
+        ? "32 stops is the maximum. Click the bar to add, drag markers to move."
+        : "Click the bar to add a stop. Drag a marker to move it.";
+    }
+
+    function openNodeRampColor() {
+      const node = nodeUi.rampNode;
+      if (!node) return;
+      const stops = node.properties.params.stops || [];
+      const stop = stops[node.__rampSelected || 0];
+      if (!stop) return;
+      nodeOpenColorPicker(stop.color || [0, 0, 0], (rgb) => {
+        stop.color = rgb.slice(0, 3);
+        nodeQueueParam(node, "stops", stops);
+        nodeRenderRampEditor();
+      });
+    }
+
+    function deleteNodeRampStop() {
+      const node = nodeUi.rampNode;
+      if (!node) return;
+      const stops = node.properties.params.stops || [];
+      if (stops.length <= 2) {
+        showNodeToast("A ramp needs at least two stops.", true);
+        return;
+      }
+      const index = nodeClamp(Number(node.__rampSelected) || 0, 0, stops.length - 1);
+      stops.splice(index, 1);
+      node.__rampSelected = nodeClamp(index, 0, stops.length - 1);
+      nodeQueueParam(node, "stops", stops);
+      nodeRenderRampEditor();
+      nodeRedraw();
+    }
+
+    function nodeOpenColorPicker(rgb, onInput) {
+      const input = document.createElement("input");
+      input.type = "color";
+      input.value = nodeRgbToHex(rgb);
+      input.style.cssText = "position:fixed;left:50%;top:50%;width:1px;height:1px;opacity:0;pointer-events:none;";
+      document.body.appendChild(input);
+      nodeUi.colorInput = input;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (nodeUi.colorInput === input) nodeUi.colorInput = null;
+        try { input.remove(); } catch (err) {}
+      };
+      input.addEventListener("input", () => onInput(nodeHexToRgb(input.value)));
+      input.addEventListener("change", () => {
+        onInput(nodeHexToRgb(input.value));
+        setTimeout(finish, 0);
+      });
+      input.addEventListener("blur", () => setTimeout(finish, 150));
+      try {
+        if (typeof input.showPicker === "function") input.showPicker();
+        else input.click();
+      } catch (err) {
+        input.click();
+      }
+    }
+
+    nodeSetupRampControls();
+    window.addEventListener("blur", nodeReleaseAllButtons);
+    window.addEventListener("pointerup", nodeReleaseAllButtons);
+    document.addEventListener("click", (event) => {
+      if (!nodeUi.examplesOpen) return;
+      const wrap = document.querySelector(".node-menu-wrap");
+      if (wrap && !wrap.contains(event.target)) hideNodeExamplesMenu();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && nodeUi.examplesOpen) {
+        hideNodeExamplesMenu();
+        return;
+      }
+      if (event.key === "Escape" && nodeUi.rampNode) {
+        closeNodeRampEditor();
+        return;
+      }
+      if (!nodeUi.rampNode || (event.key !== "Delete" && event.key !== "Backspace")) return;
+      const target = event.target;
+      if (target && target.closest && target.closest("input, select, textarea, [contenteditable='true']")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      deleteNodeRampStop();
+    }, true);
+    // NODE-UI-END
 
     // Popout must stay stage-only regardless of a stale hash.
     if (IS_POPOUT_MODE) {

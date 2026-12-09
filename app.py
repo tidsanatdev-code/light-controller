@@ -21,6 +21,8 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
+import nodegraph
+
 # Compatibility shim for `soundcard` on NumPy 2.x
 _orig_fromstring = np.fromstring
 def _safe_fromstring(string, dtype=float, count=-1, *, sep="", like=None):
@@ -33,6 +35,7 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 CONFIG_FILE = BASE_DIR / "config.json"
 PRESETS_FILE = BASE_DIR / "presets.json"
+NODES_FILE = BASE_DIR / "nodes.json"
 
 # Off by default; set LIGHTCONTROLLER_DEBUG=1 to print once-per-second kick stats.
 DEBUG_KICK = os.environ.get("LIGHTCONTROLLER_DEBUG") == "1"
@@ -160,6 +163,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         {"id": "truss_1", "label": "Back Truss", "y": 0.12},
         {"id": "truss_2", "label": "Front Truss", "y": 0.29},
     ],
+    "nodes": {"enable_on_start": False, "max_flash_hz": 3.0},
     "fixtures": [
         {
             "id": "fx_1",
@@ -855,10 +859,16 @@ class RigState:
         self.presets: dict[str, dict[str, Any]] = load_presets_from_disk(self.trusses, self.fixtures)
         self.active_preset: str = next(iter(self.presets.keys()))
 
+        self.nodes = nodegraph.NodeRuntime(
+            NODES_FILE,
+            self.config.get("nodes", DEFAULT_CONFIG["nodes"]),
+        )
+
         self.bass: float = 0.0
         self.mid: float = 0.0
         self.high: float = 0.0
         self.beat: float = 0.0
+        self.beat_count: int = 0
         self.presence: float = 0.0
 
         self.functions: list[dict[str, Any]] = []
@@ -990,6 +1000,9 @@ class RigState:
                 return False, "Root JSON value must be an object { ... }"
 
             merged = deep_merge(DEFAULT_CONFIG, parsed)
+            # The running nodes section survives uploads: enable_on_start and
+            # max_flash_hz are startup-only, and the switch is never persisted.
+            merged["nodes"] = copy.deepcopy(self.config.get("nodes", DEFAULT_CONFIG["nodes"]))
             self.config_error = None
             self.config_source = filename
             self.apply_config_dict(merged, initial=False)
@@ -1949,6 +1962,7 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
                                 if pulse > kick_env:
                                     kick_env = pulse
                                 onset = True
+                                state.beat_count += 1
                                 if DEBUG_KICK:
                                     dbg_onsets += 1
                             if not onset:
@@ -2040,9 +2054,16 @@ def poll_channel_count(universe: int, fixtures: list[dict[str, Any]]) -> int:
     return fixture_channel_count(universe, fixtures, 64)
 
 
-def compute_fixture_channels(fx: dict[str, Any], index: int, phase: float) -> list[tuple[int, int]]:
-    offset = (int(fx["universe"]) - 1) * 512
-    base = offset + int(fx["start_addr"])
+def current_look_values(
+    fx: dict[str, Any],
+    index: int,
+    phase: float,
+) -> tuple[float, float, float, float, float, float, float]:
+    """The existing sound-reactive look as semantic floats.
+
+    Returns (dimmer, r, g, b, white, pan, tilt); dimmer/white/pan/tilt are the
+    exact bytes the old code produced, divided by 255.
+    """
     mode = fx.get("mode", "DRGBW")
 
     low = max(0.0, min(0.90, state.min_brightness))
@@ -2062,40 +2083,31 @@ def compute_fixture_channels(fx: dict[str, Any], index: int, phase: float) -> li
     g_mix = state.color_floor_g + (1.0 - state.color_floor_g) * (state.mid * spatial_shift)
     b_mix = state.color_floor_b + (1.0 - state.color_floor_b) * (state.high * (0.85 if index % 2 == 0 else 1.0))
 
-    if mode == "RGB":
-        return [
-            (base, int(round(r_mix * dim))),
-            (base + 1, int(round(g_mix * dim))),
-            (base + 2, int(round(b_mix * dim))),
-        ]
-
-    r = int(min(255, round(r_mix * 255)))
-    g = int(min(255, round(g_mix * 255)))
-    b = int(min(255, round(b_mix * 255)))
     w = int(max(0, min(state.white_channel_max, round(state.beat * state.white_channel_max))))
 
+    pan_byte = 128
+    tilt_byte = 128
     if mode == "MOVING":
         energy = max(0.10, state.mid * 0.55 + state.bass * 0.25)
         direction = 1 if index % 2 == 0 else -1
         pan = int(128 + direction * state.mh_pan_range * energy * math.sin(phase + index * 1.1))
         tilt = int(140 + state.mh_tilt_range * math.cos(phase * 0.7 + index * 0.85) - state.bass * 20)
-        return [
-            (base, max(0, min(255, pan))),
-            (base + 1, max(0, min(255, tilt))),
-            (base + 2, dim),
-            (base + 3, r),
-            (base + 4, g),
-            (base + 5, b),
-            (base + 6, w),
-        ]
+        pan_byte = max(0, min(255, pan))
+        tilt_byte = max(0, min(255, tilt))
 
-    return [
-        (base, dim),
-        (base + 1, r),
-        (base + 2, g),
-        (base + 3, b),
-        (base + 4, w),
-    ]
+    return (
+        dim / 255.0,
+        r_mix,
+        g_mix,
+        b_mix,
+        w / 255.0,
+        pan_byte / 255.0,
+        tilt_byte / 255.0,
+    )
+
+
+def compute_fixture_channels(fx: dict[str, Any], index: int, phase: float) -> list[tuple[int, int]]:
+    return nodegraph.fixture_channels_from_values(fx, current_look_values(fx, index, phase))
 
 
 def apply_manual_channels(
@@ -2117,6 +2129,25 @@ def apply_manual_channels(
     return updates
 
 
+def build_engine_updates(now: float, phase: float) -> list[tuple[int, int]]:
+    """One DMX frame from the node graph, or the existing look as fallback."""
+    if not state.audio_enabled:
+        return []
+
+    nodes = state.nodes
+    if nodes.enabled and nodes.compiled is not None and nodes.fault is None:
+        try:
+            return nodes.frame(now, phase, state, current_look_values)
+        except Exception as exc:
+            nodes.latch_fault(exc)
+
+    updates: list[tuple[int, int]] = []
+    for idx, fx in enumerate(state.fixtures):
+        if fx.get("audio_sync", True):
+            updates.extend(compute_fixture_channels(fx, idx, phase))
+    return updates
+
+
 async def dmx_loop() -> None:
     """Streams DMX frames (~45 Hz) against an absolute deadline."""
     start_time = time.monotonic()
@@ -2131,11 +2162,7 @@ async def dmx_loop() -> None:
         # One frame at a time: building, merging and sending under the frame
         # lock means a blackout cannot be overtaken by an in-flight frame.
         async with qlc.frame_lock:
-            updates: list[tuple[int, int]] = []
-            if state.audio_enabled:
-                for idx, fx in enumerate(state.fixtures):
-                    if fx.get("audio_sync", True):
-                        updates.extend(compute_fixture_channels(fx, idx, phase))
+            updates = build_engine_updates(now, phase)
             apply_manual_channels(updates, state.manual_channels)
             held = qlc.held_channels()
             if held:
@@ -2188,6 +2215,9 @@ async def telemetry_loop() -> None:
             "mid": round(state.mid, 3) if state.audio_enabled else 0.0,
             "high": round(state.high, 3) if state.audio_enabled else 0.0,
             "beat": round(state.beat, 3) if state.audio_enabled else 0.0,
+            "nodes_enabled": state.nodes.enabled,
+            "nodes_fault": state.nodes.fault,
+            "nodes_guard": state.nodes.guard_active,
             "channels": active_channels,
             "functions_version": functions_version,
         }
@@ -2229,6 +2259,15 @@ def get_full_snapshot() -> dict[str, Any]:
         "active_preset": state.active_preset,
         "functions": state.functions,
         "functions_version": state.functions_version,
+        "nodes": {
+            "enabled": state.nodes.enabled,
+            "fault": state.nodes.fault,
+            "guard_active": state.nodes.guard_active,
+            "graph": state.nodes.graph,
+            "graph_rev": state.nodes.graph_rev,
+            "catalog": nodegraph.catalog_json(),
+            "max_flash_hz": state.nodes.max_flash_hz,
+        },
         "channels": active_channel_payload(get_merged_channels()),
     }
 
@@ -2272,6 +2311,7 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    state.nodes.flush()
     stop_event.set()
     qlc_task.cancel()
     poll_task.cancel()
@@ -2332,6 +2372,23 @@ async def serve_service_worker():
             "Service-Worker-Allowed": "/",
         },
     )
+
+
+VENDOR_FILES = {
+    "litegraph.min.js": "text/javascript",
+    "litegraph.css": "text/css",
+}
+
+
+@app.get("/vendor/{name}")
+async def serve_vendor(name: str):
+    media_type = VENDOR_FILES.get(name)
+    if media_type is None:
+        return Response("", status_code=404)
+    path = STATIC_DIR / "vendor" / name
+    if not path.exists():
+        return Response("", status_code=404)
+    return FileResponse(path, media_type=media_type)
 
 
 @app.get("/")
@@ -2463,6 +2520,123 @@ async def dashboard_ws(ws: WebSocket):
                 for ch, val in pairs:
                     state.set_manual_channel(ch, val)
 
+            elif mtype == "set_node_graph":
+                try:
+                    state.nodes.set_graph(msg.get("graph"))
+                    await ws.send_text(json.dumps({
+                        "type": "node_graph_result",
+                        "ok": True,
+                        "error": None,
+                        "graph_rev": state.nodes.graph_rev,
+                    }))
+                    changed = json.dumps({
+                        "type": "node_graph_changed",
+                        "graph_rev": state.nodes.graph_rev,
+                    })
+                    for client in list(ui_hub.clients):
+                        if client is ws:
+                            continue
+                        try:
+                            await client.send_text(changed)
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    try:
+                        await ws.send_text(json.dumps({
+                            "type": "node_graph_result",
+                            "ok": False,
+                            "error": str(exc),
+                            "graph_rev": state.nodes.graph_rev,
+                        }))
+                    except Exception:
+                        pass
+
+            elif mtype == "set_node_param":
+                try:
+                    value = state.nodes.set_param(
+                        msg.get("id"),
+                        msg.get("key"),
+                        msg.get("value"),
+                    )
+                    updated = json.dumps({
+                        "type": "node_param",
+                        "id": msg.get("id"),
+                        "key": msg.get("key"),
+                        "value": value,
+                    })
+                    for client in list(ui_hub.clients):
+                        if client is ws:
+                            continue
+                        try:
+                            await client.send_text(updated)
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    try:
+                        await ws.send_text(json.dumps({
+                            "type": "node_graph_result",
+                            "ok": False,
+                            "error": str(exc),
+                            "graph_rev": state.nodes.graph_rev,
+                        }))
+                    except Exception:
+                        pass
+
+            elif mtype == "set_nodes_enabled":
+                try:
+                    enabled = msg.get("enabled")
+                    if not isinstance(enabled, bool):
+                        raise ValueError("enabled must be true or false")
+                    state.nodes.set_enabled(enabled)
+                except Exception as exc:
+                    try:
+                        await ws.send_text(json.dumps({
+                            "type": "node_graph_result",
+                            "ok": False,
+                            "error": str(exc),
+                            "graph_rev": state.nodes.graph_rev,
+                        }))
+                    except Exception:
+                        pass
+
+            elif mtype == "node_button":
+                try:
+                    node_id = msg.get("id")
+                    down = msg.get("down")
+                    if isinstance(node_id, bool) or not isinstance(node_id, int):
+                        raise ValueError("id must be an integer")
+                    if not isinstance(down, bool):
+                        raise ValueError("down must be true or false")
+                    state.nodes.buttons[node_id] = down
+                except Exception as exc:
+                    try:
+                        await ws.send_text(json.dumps({
+                            "type": "node_graph_result",
+                            "ok": False,
+                            "error": str(exc),
+                            "graph_rev": state.nodes.graph_rev,
+                        }))
+                    except Exception:
+                        pass
+
+            elif mtype == "get_node_graph":
+                try:
+                    await ws.send_text(json.dumps({
+                        "type": "node_graph",
+                        "graph": state.nodes.graph,
+                        "graph_rev": state.nodes.graph_rev,
+                    }))
+                except Exception as exc:
+                    try:
+                        await ws.send_text(json.dumps({
+                            "type": "node_graph_result",
+                            "ok": False,
+                            "error": str(exc),
+                            "graph_rev": state.nodes.graph_rev,
+                        }))
+                    except Exception:
+                        pass
+
             elif mtype == "blackout":
                 state.set_audio_enabled(False, blackout=True)
                 univ = clamp_universe(int(msg.get("universe", 1)))
@@ -2564,6 +2738,8 @@ async def dashboard_ws(ws: WebSocket):
         print(f"[WS] Client error ({type(exc).__name__}: {exc})")
     finally:
         ui_hub.disconnect(ws)
+        if not ui_hub.clients:
+            state.nodes.buttons.clear()
 
 
 if __name__ == "__main__":

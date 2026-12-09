@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import io
+import json
 import math
+import random
 import sys
 import tempfile
 import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import app
+import nodegraph
+
+# The legacy golden reference below was copied verbatim from the old
+# app.compute_fixture_channels; it referenced the module global `state`.
+state = app.state
 
 
 class VerboseLoggingTests(unittest.TestCase):
@@ -1375,6 +1384,29 @@ class FixtureReplacementTests(unittest.TestCase):
         self.assertEqual(rig.channels[1], 10)
 
 
+class VendorRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_serves_only_the_two_vendor_names(self) -> None:
+        for name, media_type in (
+            ("litegraph.min.js", "text/javascript"),
+            ("litegraph.css", "text/css"),
+        ):
+            with self.subTest(name=name):
+                response = await app.serve_vendor(name)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.media_type, media_type)
+        for bad in (
+            "../app.py",
+            "..\\app.py",
+            "%2e%2e%2fapp.py",
+            "",
+            "LICENSE-litegraph.txt",
+            "litegraph.js",
+        ):
+            with self.subTest(name=bad):
+                response = await app.serve_vendor(bad)
+                self.assertEqual(response.status_code, 404)
+
+
 class BlackoutUniverseClampTests(unittest.TestCase):
     def test_universe_is_clamped_to_the_supported_range(self) -> None:
         self.assertEqual(app.clamp_universe(0), 1)
@@ -1476,6 +1508,490 @@ class ApiBlackoutClampTests(unittest.IsolatedAsyncioTestCase):
             app.state.audio_enabled = original_enabled
             app.state.audio_paused_by_blackout = original_flag
             app.state.manual_channels = original_manual
+
+
+class NodeGoldenTests(unittest.TestCase):
+    """Golden reference: the refactor must not change any DMX byte."""
+
+    _ATTRS = (
+        "min_brightness", "max_brightness", "kick_boost", "audio_mode",
+        "color_floor_r", "color_floor_g", "color_floor_b", "white_channel_max",
+        "mh_pan_range", "mh_tilt_range", "bass", "mid", "high", "beat", "presence",
+    )
+
+    def setUp(self) -> None:
+        self._saved = {name: getattr(app.state, name) for name in self._ATTRS}
+        app.state.min_brightness = 0.30
+        app.state.max_brightness = 0.72
+        app.state.kick_boost = 0.35
+        app.state.color_floor_r = 0.45
+        app.state.color_floor_g = 0.35
+        app.state.color_floor_b = 0.45
+        app.state.white_channel_max = 0
+
+        def fx(mode, universe, addr):
+            return {
+                "id": f"{mode}_{universe}_{addr}",
+                "label": "test",
+                "universe": universe,
+                "start_addr": addr,
+                "mode": mode,
+                "truss_id": "t",
+                "x": 0.5,
+                "y": 0.2,
+                "audio_sync": True,
+            }
+
+        self.fixtures = [
+            fx("RGB", 1, 1),
+            fx("DRGBW", 1, 10),
+            fx("MOVING", 2, 1),
+        ]
+        self.appendix = fx("DRGBW", 2, 20)
+        self.grid = [
+            (audio_mode, bass, mid, high, beat, presence)
+            for audio_mode in ("full", "bass_pulse")
+            for bass in (0.0, 0.6)
+            for mid in (0.1, 0.8)
+            for high in (0.2, 0.9)
+            for beat in (0.0, 0.7)
+            for presence in (0.5, 1.0)
+        ]
+        self.phases = (0.0, 0.7, 2.1)
+
+    def tearDown(self) -> None:
+        for name, value in self._saved.items():
+            setattr(app.state, name, value)
+
+    @staticmethod
+    def _clamp(channels):
+        return [(ch, max(0, min(255, int(val)))) for ch, val in channels]
+
+    def _set_state(self, audio_mode, bass, mid, high, beat, presence) -> None:
+        app.state.audio_mode = audio_mode
+        app.state.bass = bass
+        app.state.mid = mid
+        app.state.high = high
+        app.state.beat = beat
+        app.state.presence = presence
+
+    def test_refactored_compute_fixture_channels_matches_legacy(self) -> None:
+        checked = 0
+        for combo in self.grid:
+            self._set_state(*combo)
+            for index, fx in enumerate(self.fixtures + [self.appendix]):
+                for phase in self.phases:
+                    expected = self._clamp(_legacy_compute_fixture_channels(fx, index, phase))
+                    actual = self._clamp(app.compute_fixture_channels(fx, index, phase))
+                    self.assertEqual(actual, expected, msg=(combo, index, phase))
+                    checked += 1
+        self.assertEqual(checked, 2 * 2 * 2 * 2 * 2 * 2 * 4 * 3)
+
+    def test_current_look_node_graph_matches_legacy(self) -> None:
+        compiled = nodegraph.compile_graph(nodegraph.STARTER_GRAPH)
+        for combo in self.grid:
+            self._set_state(*combo)
+            for index, fx in enumerate(self.fixtures + [self.appendix]):
+                for phase in self.phases:
+                    ctx = SimpleNamespace(
+                        now=0.0, dt=0.0, resumed=False,
+                        bass=app.state.bass, mid=app.state.mid, high=app.state.high,
+                        beat=app.state.beat, presence=app.state.presence,
+                        beat_count=0, fixtures=[(index, fx)], buttons={},
+                        look=lambda f, i: app.current_look_values(f, i, phase),
+                        max_flash_hz=3.0, rng=random.Random(1),
+                    )
+                    expected = self._clamp(_legacy_compute_fixture_channels(fx, index, phase))
+                    actual = self._clamp(compiled.frame(ctx))
+                    self.assertEqual(actual, expected, msg=(combo, index, phase))
+
+
+class NodeGlueTests(unittest.TestCase):
+    _ATTRS = (
+        "min_brightness", "max_brightness", "kick_boost", "audio_mode",
+        "color_floor_r", "color_floor_g", "color_floor_b", "white_channel_max",
+        "mh_pan_range", "mh_tilt_range", "bass", "mid", "high", "beat", "presence",
+        "audio_enabled",
+    )
+    _RUNTIME_ATTRS = ("enabled", "fault", "graph", "graph_rev", "compiled", "guard", "path")
+
+    def setUp(self) -> None:
+        self._saved = {name: getattr(app.state, name) for name in self._ATTRS}
+        self._runtime_saved = {
+            name: getattr(app.state.nodes, name) for name in self._RUNTIME_ATTRS
+        }
+        app.state.min_brightness = 0.30
+        app.state.max_brightness = 0.72
+        app.state.kick_boost = 0.35
+        app.state.color_floor_r = 0.45
+        app.state.color_floor_g = 0.35
+        app.state.color_floor_b = 0.45
+        app.state.white_channel_max = 0
+        app.state.mh_pan_range = 75
+        app.state.mh_tilt_range = 52
+        app.state.audio_mode = "full"
+        app.state.bass = 0.4
+        app.state.mid = 0.3
+        app.state.high = 0.2
+        app.state.beat = 0.1
+        app.state.presence = 0.9
+        app.state.audio_enabled = True
+        app.state.nodes.enabled = False
+        app.state.nodes.fault = None
+        app.state.nodes.compiled = self._runtime_saved["compiled"]
+        app.state.nodes.graph = self._runtime_saved["graph"]
+
+    def tearDown(self) -> None:
+        for name, value in self._saved.items():
+            setattr(app.state, name, value)
+        for name, value in self._runtime_saved.items():
+            setattr(app.state.nodes, name, value)
+
+    def _legacy_all(self, phase=0.0):
+        updates = []
+        for idx, fx in enumerate(app.state.fixtures):
+            if fx.get("audio_sync", True):
+                updates.extend(_legacy_compute_fixture_channels(fx, idx, phase))
+        return updates
+
+    def test_nodes_off_by_default(self) -> None:
+        self.assertFalse(app.state.nodes.enabled)
+
+    def test_default_config_has_nodes_section(self) -> None:
+        self.assertEqual(
+            app.DEFAULT_CONFIG["nodes"],
+            {"enable_on_start": False, "max_flash_hz": 3.0},
+        )
+
+    def test_nodes_off_matches_legacy_engine(self) -> None:
+        updates = app.build_engine_updates(100.0, 0.0)
+        self.assertEqual(updates, self._legacy_all())
+
+    def test_nodes_on_starter_graph_matches_legacy_engine(self) -> None:
+        app.state.nodes.enabled = True
+        app.state.nodes.fault = None
+        app.state.nodes.compiled = nodegraph.compile_graph(nodegraph.STARTER_GRAPH)
+        app.state.nodes.graph = app.state.nodes.compiled.graph
+        updates = app.build_engine_updates(100.0, 0.0)
+        self.assertEqual(updates, self._legacy_all())
+
+    def test_blackout_returns_empty_even_with_nodes_on(self) -> None:
+        app.state.nodes.enabled = True
+        app.state.nodes.fault = None
+        app.state.nodes.compiled = nodegraph.compile_graph(nodegraph.STARTER_GRAPH)
+        app.state.audio_enabled = False
+        self.assertEqual(app.build_engine_updates(100.0, 0.0), [])
+
+    def test_fault_falls_back_in_the_same_call_and_latches(self) -> None:
+        app.state.nodes.enabled = True
+        app.state.nodes.fault = None
+        app.state.nodes.compiled = nodegraph.compile_graph(nodegraph.STARTER_GRAPH)
+        buf = io.StringIO()
+        with mock.patch.object(app.state.nodes, "frame", side_effect=RuntimeError("boom")):
+            with redirect_stdout(buf):
+                first = app.build_engine_updates(100.0, 0.0)
+        self.assertEqual(first, self._legacy_all())
+        self.assertEqual(app.state.nodes.fault, "boom")
+        self.assertIn("[Nodes] Fault: boom", buf.getvalue())
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            second = app.build_engine_updates(100.02, 0.0)
+        self.assertEqual(second, self._legacy_all())
+        self.assertEqual(buf.getvalue(), "")  # already latched: print once
+
+        app.state.nodes.set_enabled(False)
+        app.state.nodes.set_enabled(True)
+        self.assertIsNone(app.state.nodes.fault)
+        with mock.patch.object(app.state.nodes, "frame", return_value=[(1, 77)]):
+            self.assertEqual(app.build_engine_updates(101.0, 0.0), [(1, 77)])
+
+    def test_returned_list_is_fresh_each_call(self) -> None:
+        first = app.build_engine_updates(100.0, 0.0)
+        second = app.build_engine_updates(100.02, 0.0)
+        self.assertEqual(first, second)
+        self.assertIsNot(first, second)
+
+    def test_uploaded_config_keeps_the_running_nodes_section(self) -> None:
+        config = copy.deepcopy(app.DEFAULT_CONFIG)
+        config["nodes"] = {"enable_on_start": True, "max_flash_hz": 7.5}
+        with tempfile.TemporaryDirectory() as tmp:
+            nodes_path = Path(tmp) / "nodes.json"
+            with mock.patch.object(app, "ensure_config_file", return_value=copy.deepcopy(config)), \
+                    mock.patch.object(app, "CONFIG_FILE", Path(tmp) / "config.json"), \
+                    mock.patch.object(app, "PRESETS_FILE", Path(tmp) / "presets.json"), \
+                    mock.patch.object(app, "NODES_FILE", nodes_path):
+                with redirect_stdout(io.StringIO()):
+                    fresh = app.RigState()
+                self.assertTrue(fresh.nodes.enabled)
+                self.assertEqual(fresh.nodes.max_flash_hz, 7.5)
+                for uploaded in (
+                    {"nodes": {"enable_on_start": False, "max_flash_hz": 1.0}},
+                    {"lighting": {"min_brightness": 0.31}},
+                ):
+                    ok, err = fresh.apply_uploaded_config(uploaded, persist_to_disk=False)
+                    self.assertTrue(ok, err)
+                    self.assertTrue(fresh.nodes.enabled)
+                    self.assertEqual(fresh.nodes.max_flash_hz, 7.5)
+                    self.assertEqual(
+                        fresh.config["nodes"],
+                        {"enable_on_start": True, "max_flash_hz": 7.5},
+                    )
+                self.assertFalse(nodes_path.exists())
+
+
+class NodeSnapshotAndTelemetryTests(unittest.IsolatedAsyncioTestCase):
+    def test_snapshot_carries_nodes_blob(self) -> None:
+        nodes = app.get_full_snapshot()["nodes"]
+        self.assertEqual(
+            set(nodes),
+            {"enabled", "fault", "guard_active", "graph", "graph_rev", "catalog", "max_flash_hz"},
+        )
+        self.assertIsInstance(nodes["catalog"], list)
+        self.assertIn("input.current_look", {entry["type"] for entry in nodes["catalog"]})
+        self.assertEqual(nodes["graph_rev"], app.state.nodes.graph_rev)
+        self.assertEqual(nodes["graph"], app.state.nodes.graph)
+        self.assertEqual(nodes["max_flash_hz"], app.state.nodes.max_flash_hz)
+
+    async def test_telemetry_carries_small_node_fields(self) -> None:
+        payloads: list[dict] = []
+
+        async def fake_broadcast(payload: dict) -> None:
+            payloads.append(payload)
+
+        original = app.ui_hub.broadcast
+        try:
+            app.ui_hub.broadcast = fake_broadcast  # type: ignore[method-assign]
+            task = asyncio.create_task(app.telemetry_loop())
+            await asyncio.sleep(0.12)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        finally:
+            app.ui_hub.broadcast = original  # type: ignore[method-assign]
+        self.assertTrue(payloads)
+        for payload in payloads:
+            self.assertIn("nodes_enabled", payload)
+            self.assertIn("nodes_fault", payload)
+            self.assertIn("nodes_guard", payload)
+            self.assertNotIn("nodes", payload)
+
+
+class NodeWsMessageTests(unittest.IsolatedAsyncioTestCase):
+    class FakeWs:
+        def __init__(self, messages: list[str]) -> None:
+            self.inbox = list(messages)
+            self.sent: list[dict] = []
+
+        async def accept(self) -> None:
+            pass
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(json.loads(text))
+
+        async def receive_text(self) -> str:
+            if self.inbox:
+                return self.inbox.pop(0)
+            raise app.WebSocketDisconnect()
+
+    def setUp(self) -> None:
+        self.rt = app.state.nodes
+        self.saved = {name: getattr(self.rt, name) for name in
+                      ("enabled", "fault", "graph", "graph_rev", "compiled", "guard", "path")}
+        self.rt.path = None
+        self.rt.enabled = False
+        self.rt.fault = None
+        self.rt.graph = nodegraph.STARTER_GRAPH
+        self.rt.compiled = nodegraph.compile_graph(nodegraph.STARTER_GRAPH)
+
+    def tearDown(self) -> None:
+        for name, value in self.saved.items():
+            setattr(self.rt, name, value)
+
+    async def _run(self, *messages: dict) -> "NodeWsMessageTests.FakeWs":
+        ws = self.FakeWs([json.dumps(m) for m in messages])
+        await app.dashboard_ws(ws)
+        return ws
+
+    @staticmethod
+    def _of_type(ws, mtype):
+        return [msg for msg in ws.sent if msg.get("type") == mtype]
+
+    async def test_invalid_graph_replies_false_and_does_not_raise(self) -> None:
+        bad = {"version": 1, "nodes": [{"id": 1, "type": "no.such.type"}], "links": []}
+        ws = await self._run({"type": "set_node_graph", "graph": bad})
+        results = self._of_type(ws, "node_graph_result")
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0]["ok"])
+        self.assertIn("unknown", results[0]["error"])
+        self.assertEqual(results[0]["graph_rev"], self.rt.graph_rev)
+
+    async def test_bad_graph_field_does_not_escape_the_handler(self) -> None:
+        ws = await self._run({"type": "set_node_graph", "graph": "not-a-graph"})
+        self.assertFalse(self._of_type(ws, "node_graph_result")[0]["ok"])
+
+    async def test_set_graph_rev_rules_and_broadcast(self) -> None:
+        other = self.FakeWs([])
+        await app.ui_hub.connect(other)
+        rev = self.rt.graph_rev
+        good = {"version": 1, "nodes": [
+            {"id": 1, "type": "input.value", "params": {"value": 0.5}},
+            {"id": 2, "type": "output.light", "params": {"target": "all"}},
+        ], "links": [{"from": [1, 0], "to": [2, 0]}]}
+        try:
+            ws = await self._run(
+                {"type": "set_node_graph", "graph": good},
+                {"type": "get_node_graph"},
+            )
+        finally:
+            app.ui_hub.disconnect(other)
+        results = self._of_type(ws, "node_graph_result")
+        self.assertTrue(results[0]["ok"])
+        self.assertIsNone(results[0]["error"])
+        self.assertEqual(results[0]["graph_rev"], rev + 1)
+        self.assertEqual(self.rt.graph_rev, rev + 1)
+        changed = self._of_type(other, "node_graph_changed")
+        self.assertEqual(changed, [{"type": "node_graph_changed", "graph_rev": rev + 1}])
+        graph_reply = self._of_type(ws, "node_graph")
+        self.assertEqual(graph_reply[0]["graph"], self.rt.graph)
+        self.assertEqual(graph_reply[0]["graph_rev"], rev + 1)
+
+    async def test_set_param_updates_graph_and_broadcasts_without_rev(self) -> None:
+        self.rt.set_graph(
+            {"version": 1, "nodes": [
+                {"id": 1, "type": "input.value", "params": {"value": 0.5}},
+                {"id": 2, "type": "output.light", "params": {"target": "all"}},
+            ], "links": [{"from": [1, 0], "to": [2, 0]}]}
+        )
+        rev = self.rt.graph_rev
+        other = self.FakeWs([])
+        await app.ui_hub.connect(other)
+        try:
+            ws = await self._run(
+                {"type": "set_node_param", "id": 1, "key": "value", "value": 0.25},
+                {"type": "get_node_graph"},
+            )
+        finally:
+            app.ui_hub.disconnect(other)
+        self.assertEqual(self._of_type(ws, "node_graph_result"), [])
+        self.assertEqual(self._of_type(other, "node_param"),
+                         [{"type": "node_param", "id": 1, "key": "value", "value": 0.25}])
+        self.assertEqual(self.rt.graph_rev, rev)
+        self.assertEqual(self.rt.graph["nodes"][0]["params"]["value"], 0.25)
+
+    async def test_invalid_param_replies_false(self) -> None:
+        ws = await self._run(
+            {"type": "set_node_param", "id": 1, "key": "value", "value": "hot"},
+            {"type": "set_node_param", "id": 99, "key": "value", "value": 1.0},
+        )
+        results = self._of_type(ws, "node_graph_result")
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(not r["ok"] for r in results))
+        self.assertTrue(all("error" in r for r in results))
+
+    async def test_set_nodes_enabled_toggles(self) -> None:
+        ws = await self._run({"type": "set_nodes_enabled", "enabled": True})
+        self.assertTrue(self.rt.enabled)
+        self.assertEqual(self._of_type(ws, "node_graph_result"), [])
+
+    async def test_node_button_down_and_up(self) -> None:
+        other = self.FakeWs([])
+        await app.ui_hub.connect(other)
+        try:
+            ws = await self._run(
+                {"type": "node_button", "id": 7, "down": True},
+                {"type": "node_button", "id": 7, "down": False},
+                {"type": "get_node_graph"},
+            )
+        finally:
+            app.ui_hub.disconnect(other)
+        self.assertEqual(self.rt.buttons, {7: False})
+        self.assertEqual(len(self._of_type(ws, "node_graph")), 1)
+
+    async def test_node_button_bad_fields_reply_false(self) -> None:
+        ws = await self._run(
+            {"type": "node_button", "id": "7", "down": True},
+            {"type": "node_button", "id": 7, "down": "yes"},
+        )
+        results = self._of_type(ws, "node_graph_result")
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(not r["ok"] for r in results))
+
+    async def test_set_graph_releases_held_buttons(self) -> None:
+        self.rt.buttons[7] = True
+        good = {"version": 1, "nodes": [
+            {"id": 1, "type": "input.value", "params": {"value": 0.5}},
+            {"id": 2, "type": "output.light", "params": {"target": "all"}},
+        ], "links": [{"from": [1, 0], "to": [2, 0]}]}
+        ws = await self._run({"type": "set_node_graph", "graph": good})
+        self.assertTrue(self._of_type(ws, "node_graph_result")[0]["ok"])
+        self.assertEqual(self.rt.buttons, {})
+
+    async def test_last_client_disconnect_releases_held_buttons(self) -> None:
+        self.rt.buttons[7] = True
+        await self._run()
+        self.assertEqual(self.rt.buttons, {})
+        self.assertFalse(app.ui_hub.clients)
+
+
+def _legacy_compute_fixture_channels(fx: dict, index: int, phase: float) -> list[tuple[int, int]]:
+    """Verbatim copy of the pre-refactor app.compute_fixture_channels."""
+    offset = (int(fx["universe"]) - 1) * 512
+    base = offset + int(fx["start_addr"])
+    mode = fx.get("mode", "DRGBW")
+
+    low = max(0.0, min(0.90, state.min_brightness))
+    high = max(low + 0.05, min(1.0, state.max_brightness))
+    span = high - low
+
+    if state.audio_mode == "bass_pulse":
+        lift = min(1.0, state.beat * state.kick_boost * 1.6 + state.bass * 0.25)
+    else:
+        lift = min(1.0, state.bass * 0.45 + state.beat * state.kick_boost)
+
+    brightness = (low + lift * span) * state.presence
+    dim = int(max(0, min(255, round(brightness * 255))))
+
+    spatial_shift = 0.88 + 0.12 * ((index % 2) * 2 - 1)
+    r_mix = state.color_floor_r + (1.0 - state.color_floor_r) * (state.bass * (1.0 if index % 2 == 0 else 0.85))
+    g_mix = state.color_floor_g + (1.0 - state.color_floor_g) * (state.mid * spatial_shift)
+    b_mix = state.color_floor_b + (1.0 - state.color_floor_b) * (state.high * (0.85 if index % 2 == 0 else 1.0))
+
+    if mode == "RGB":
+        return [
+            (base, int(round(r_mix * dim))),
+            (base + 1, int(round(g_mix * dim))),
+            (base + 2, int(round(b_mix * dim))),
+        ]
+
+    r = int(min(255, round(r_mix * 255)))
+    g = int(min(255, round(g_mix * 255)))
+    b = int(min(255, round(b_mix * 255)))
+    w = int(max(0, min(state.white_channel_max, round(state.beat * state.white_channel_max))))
+
+    if mode == "MOVING":
+        energy = max(0.10, state.mid * 0.55 + state.bass * 0.25)
+        direction = 1 if index % 2 == 0 else -1
+        pan = int(128 + direction * state.mh_pan_range * energy * math.sin(phase + index * 1.1))
+        tilt = int(140 + state.mh_tilt_range * math.cos(phase * 0.7 + index * 0.85) - state.bass * 20)
+        return [
+            (base, max(0, min(255, pan))),
+            (base + 1, max(0, min(255, tilt))),
+            (base + 2, dim),
+            (base + 3, r),
+            (base + 4, g),
+            (base + 5, b),
+            (base + 6, w),
+        ]
+
+    return [
+        (base, dim),
+        (base + 1, r),
+        (base + 2, g),
+        (base + 3, b),
+        (base + 4, w),
+    ]
 
 
 class DashboardWsCleanupTests(unittest.IsolatedAsyncioTestCase):
