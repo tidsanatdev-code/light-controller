@@ -1615,14 +1615,31 @@
     #nodeCanvas.nc-grab { cursor: grabbing !important; }
     #nodeCanvas:focus-visible { outline: 2px solid #7dd3fc; outline-offset: -2px; }
     .node-help {
+      --node-help-fade: 2.5s;
       position: absolute; left: 10px; bottom: 10px;
-      max-width: min(560px, calc(100% - 20px)); padding: 7px 9px;
+      max-width: min(560px, calc(100% - 20px)); padding: 7px 9px 7px 40px;
       border: 1px solid var(--border); border-radius: 6px;
       background: rgba(9,9,11,0.82); color: var(--muted);
       font-size: 10.5px; line-height: 1.45; pointer-events: none;
+      transition: opacity 0.2s ease, visibility 0s linear 0s;
     }
+    .node-help.is-faded {
+      opacity: 0; visibility: hidden;
+      transition: opacity var(--node-help-fade) ease,
+        visibility 0s linear var(--node-help-fade);
+    }
+    .node-help.is-faded.is-quick { --node-help-fade: 0.3s; }
     .node-help strong { color: var(--text); font-weight: 650; }
     .node-help .node-warn { color: var(--amber); }
+    #nodeHelpBtn {
+      position: absolute; left: 10px; bottom: 10px; z-index: 6;
+      width: 24px; height: 24px; min-height: 24px; padding: 0;
+      display: flex; align-items: center; justify-content: center;
+      border: 1px solid var(--border); border-radius: 50%;
+      background: rgba(9,9,11,0.82); color: var(--muted);
+      font-size: 12px; font-weight: 700; line-height: 1; cursor: pointer;
+    }
+    #nodeHelpBtn:hover { color: var(--text); border-color: rgba(125,211,252,0.5); }
     .node-toast {
       position: absolute; left: 50%; top: 12px; transform: translateX(-50%);
       z-index: 55; max-width: calc(100% - 24px); padding: 6px 10px;
@@ -1683,7 +1700,7 @@
     body.layout-compact .node-toolbar { padding: 3px 5px; gap: 4px; }
     body.layout-compact .node-toolbar button { min-height: 24px; padding: 1px 6px; font-size: 10.5px; }
     body.layout-compact .node-status { min-height: 20px; font-size: 9.5px; }
-    body.layout-compact .node-footer, body.layout-compact .node-help { display: none; }
+    body.layout-compact .node-footer, body.layout-compact .node-help, body.layout-compact #nodeHelpBtn { display: none; }
     body.layout-compact .node-ramp-editor { top: 4px; right: 4px; max-height: calc(100% - 8px); }
 
     /* Compact / slit: top bar and tab bar share one row. ?dock=1 forces it. */
@@ -2244,14 +2261,15 @@
               </div>
               <p id="nodeRampHint" class="node-ramp-hint">Click the bar to add a stop. Drag a marker to move it.</p>
             </div>
-            <div class="node-help">
+            <div id="nodeHelp" class="node-help" role="note">
               <strong>Mouse-first canvas.</strong> Right-click to add a node, double-click to search, drag from an output to an input to wire. Delete removes the selected node; Home fits the view while the canvas has focus. Float outputs may feed Color inputs (grey); Color outputs never feed Float inputs.
               <span class="node-warn">The flash guard watches brightness only: saturated colour alternation at constant brightness is not detected.</span>
             </div>
+            <button id="nodeHelpBtn" type="button" onclick="toggleNodeHelp()" aria-label="Show canvas help" aria-controls="nodeHelp" aria-expanded="false" title="Show canvas help">?</button>
           </div>
           <div class="node-footer">
             <span id="nodeGraphInfo" class="hint">Waiting for the node catalog...</span>
-            <span class="hint">Flash limit: <span id="nodeFlashLimit">3.0</span>/s</span>
+            <span class="hint" title="The flash guard watches brightness only: saturated colour alternation at constant brightness is not detected.">Flash limit: <span id="nodeFlashLimit">3.0</span>/s</span>
             <span class="hint node-footer-count" id="nodeCounts">0 nodes · 0 links</span>
           </div>
         </div>
@@ -6402,7 +6420,9 @@
       for (const param of entry.params || []) {
         const key = param.key;
         const descriptor = { key, kind: param.kind, min: param.min, max: param.max, options: param.options, default: param.default };
-        const label = nodeHumanLabel(key);
+        const label = entry.type === "output.light" && key === "target"
+          ? "Group"
+          : nodeHumanLabel(key);
         let widget = null;
         if (param.kind === "bool") {
           widget = node.addWidget("toggle", label, !!node.properties.params[key],
@@ -6935,6 +6955,11 @@
 
     function nodeDrawNodeWidgets(node, posY, ctx, activeWidget) {
       if (!node.widgets || !node.widgets.length) return 0;
+      if (node.type === "output.light") {
+        const group = node.widgets.find((item) => item.__paramKey === "target");
+        const target = node.inputs && node.inputs[5];
+        if (group) group.disabled = !!(target && target.link !== null && target.link !== undefined);
+      }
       const width = node.size[0];
       const H = LiteGraph.NODE_WIDGET_HEIGHT;
       const showText = this.ds.scale > 0.5;
@@ -7320,8 +7345,64 @@
       nodeUi.canvas.setDirty(true, true);
     }
 
+    const NODE_HELP_VISIBLE_MS = 10000;
+    let nodeHelpShown = false;
+    let nodeHelpFaded = false;
+    let nodeHelpTimer = null;
+
+    function syncNodeHelpButton() {
+      const btn = document.getElementById("nodeHelpBtn");
+      if (btn) btn.setAttribute("aria-expanded", nodeHelpFaded ? "false" : "true");
+    }
+
+    function startNodeHelpTimer() {
+      clearTimeout(nodeHelpTimer);
+      nodeHelpTimer = setTimeout(() => {
+        nodeHelpTimer = null;
+        nodeHelpFaded = true;
+        const help = document.getElementById("nodeHelp");
+        if (help) {
+          help.classList.remove("is-quick");
+          help.classList.add("is-faded");
+        }
+        syncNodeHelpButton();
+      }, NODE_HELP_VISIBLE_MS);
+    }
+
+    function showNodeHelp() {
+      const help = document.getElementById("nodeHelp");
+      if (!help) return;
+      help.classList.remove("is-faded", "is-quick");
+      nodeHelpFaded = false;
+      syncNodeHelpButton();
+      startNodeHelpTimer();
+    }
+
+    function hideNodeHelp(quick) {
+      clearTimeout(nodeHelpTimer);
+      nodeHelpTimer = null;
+      nodeHelpFaded = true;
+      const help = document.getElementById("nodeHelp");
+      if (help) {
+        help.classList.toggle("is-quick", !!quick);
+        help.classList.add("is-faded");
+      }
+      syncNodeHelpButton();
+    }
+
+    function toggleNodeHelp() {
+      if (nodeHelpFaded) showNodeHelp();
+      else hideNodeHelp(true);
+    }
+
     function nodeTabActivated() {
       if (MODE_LOCKED) return;
+      if (!nodeHelpShown) {
+        nodeHelpShown = true;
+        showNodeHelp();
+      } else if (!nodeHelpFaded) {
+        startNodeHelpTimer();
+      }
       ensureNodeEditor();
       if (!nodeUi.editor) return;
       resizeNodeCanvas();
@@ -7336,6 +7417,8 @@
 
     function nodeTabHidden() {
       if (nodeUi.canvas) nodeUi.canvas.stopRendering();
+      clearTimeout(nodeHelpTimer);
+      nodeHelpTimer = null;
       hideNodeExamplesMenu();
     }
 
@@ -7512,10 +7595,14 @@
       const rect = nodeUi.el.getBoundingClientRect();
       const width = Math.max(200, rect.width || 800);
       const height = Math.max(150, rect.height || 600);
-      const help = document.querySelector(".node-help");
-      const helpHeight = help && getComputedStyle(help).display !== "none"
-        ? help.getBoundingClientRect().height + 10
-        : 0;
+      const help = document.getElementById("nodeHelp");
+      let helpHeight = 0;
+      if (help) {
+        const style = getComputedStyle(help);
+        if (style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) > 0.01) {
+          helpHeight = help.getBoundingClientRect().height + 10;
+        }
+      }
       const usableHeight = Math.max(120, height - helpHeight);
       const pad = 42;
       const graphW = Math.max(1, maxX - minX);

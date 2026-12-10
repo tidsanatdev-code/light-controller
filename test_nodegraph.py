@@ -872,6 +872,127 @@ class TargetAndAudioSyncTests(unittest.TestCase):
         self.assertEqual(compiled.frame(make_ctx()), drgbw_bytes(0, 255, 255, 255, 0))
 
 
+class LightOutputTargetInputTests(unittest.TestCase):
+    def _graph(self, channel="1", universe="1", limit_from=1, limit_to=512, target="all"):
+        return make_graph(
+            [
+                make_node(1, "dmx.select", {
+                    "universe": universe,
+                    "channel": channel,
+                    "limit_from": limit_from,
+                    "limit_to": limit_to,
+                }),
+                make_node(2, "output.light", {"target": target}),
+                make_node(3, "input.value", {"value": 1.0}),
+            ],
+            [make_link(1, 0, 2, 5), make_link(3, 0, 2, 0)],
+        )
+
+    def _fixtures(self):
+        return [
+            fixture("a", universe=1, start_addr=1, mode="DRGBW"),
+            fixture("b", universe=1, start_addr=6, mode="DRGBW"),
+            fixture("c", universe=1, start_addr=11, mode="DRGBW"),
+        ]
+
+    def _dims(self, graph, fixtures=None):
+        channels = dict(
+            nodegraph.compile_graph(graph).frame(
+                make_ctx(fixtures=fixtures if fixtures is not None else self._fixtures())
+            )
+        )
+        return channels
+
+    def test_catalog_appends_a_dmx_target_socket(self) -> None:
+        entry = nodegraph.CATALOG_BY_TYPE["output.light"]
+        self.assertEqual(
+            [item["key"] for item in entry["inputs"]],
+            ["Dimmer", "Color", "White", "Pan", "Tilt", "Target"],
+        )
+        self.assertEqual(entry["inputs"][5]["name"], "Target")
+        self.assertEqual(entry["inputs"][5]["type"], nodegraph.DMX)
+
+    def test_selector_expression_matches_the_first_channel_only(self) -> None:
+        dims = self._dims(self._graph("x<=6"))
+        self.assertEqual(dims[1], 255)
+        self.assertEqual(dims[6], 255)
+        self.assertEqual(dims[11], 0)
+
+    def test_selector_odd_expression_lights_first_and_third(self) -> None:
+        dims = self._dims(self._graph("x%2==1"))
+        self.assertEqual(dims[1], 255)
+        self.assertEqual(dims[6], 0)
+        self.assertEqual(dims[11], 255)
+
+    def test_selector_limits_apply_to_the_first_channel(self) -> None:
+        dims = self._dims(self._graph("x<=20", limit_from=6, limit_to=10))
+        self.assertEqual(dims[1], 0)
+        self.assertEqual(dims[6], 255)
+        self.assertEqual(dims[11], 0)
+
+    def test_selector_universe_expression_picks_only_that_universe(self) -> None:
+        fixtures = [
+            fixture("u1", universe=1, start_addr=1),
+            fixture("u2", universe=2, start_addr=1),
+        ]
+        dims = self._dims(self._graph("x==1", universe="u==2"), fixtures)
+        self.assertEqual(dims[1], 0)
+        self.assertEqual(dims[513], 255)
+
+    def test_group_combo_is_ignored_while_target_is_linked(self) -> None:
+        dims = self._dims(self._graph("x==1", target="heads"))
+        self.assertEqual(dims[1], 255)
+
+    def test_unlinked_output_keeps_the_group_combo_behaviour(self) -> None:
+        graph = make_graph(
+            [
+                make_node(1, "input.value", {"value": 1.0}),
+                make_node(2, "output.light", {"target": "heads"}),
+            ],
+            [make_link(1, 0, 2, 0)],
+        )
+        dims = self._dims(graph, [fixture("a", mode="DRGBW")])
+        self.assertEqual(dims[1], 0)
+
+    def test_float_to_target_and_target_to_float_are_rejected(self) -> None:
+        with self.assertRaisesRegex(nodegraph.GraphError, "DMX Target"):
+            nodegraph.compile_graph(make_graph(
+                [
+                    make_node(1, "input.value", {"value": 0.5}),
+                    make_node(2, "output.light", {"target": "all"}),
+                ],
+                [make_link(1, 0, 2, 5)],
+            ))
+        with self.assertRaisesRegex(nodegraph.GraphError, "DMX Target"):
+            nodegraph.compile_graph(make_graph(
+                [
+                    make_node(1, "dmx.select"),
+                    make_node(2, "output.light", {"target": "all"}),
+                ],
+                [make_link(1, 0, 2, 0)],
+            ))
+
+    def test_set_param_changes_the_lit_fixtures_live(self) -> None:
+        compiled = nodegraph.compile_graph(self._graph("x==1"))
+        ctx = make_ctx(fixtures=self._fixtures())
+        dims = dict(compiled.frame(ctx))
+        self.assertEqual(dims[1], 255)
+        self.assertEqual(dims[6], 0)
+
+        compiled.set_param(1, "channel", "x==6")
+
+        dims = dict(compiled.frame(ctx))
+        self.assertEqual(dims[1], 0)
+        self.assertEqual(dims[6], 255)
+
+    def test_audio_sync_false_is_never_written_by_target(self) -> None:
+        graph = self._graph("x==1")
+        channels = nodegraph.compile_graph(graph).frame(
+            make_ctx(fixtures=[fixture("a", start_addr=1, audio_sync=False)])
+        )
+        self.assertEqual(channels, [])
+
+
 class ValidationTests(unittest.TestCase):
     def _assert_rejected(self, graph, pattern=None):
         with self.assertRaises(nodegraph.GraphError) as caught:

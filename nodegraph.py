@@ -520,6 +520,7 @@ NODE_CATALOG: list[dict[str, Any]] = [
             _input("White", "White", FLOAT, None),
             _input("Pan", "Pan", FLOAT, None),
             _input("Tilt", "Tilt", FLOAT, None),
+            _input("Target", "Target", DMX, None),
         ],
         "outputs": [],
         "params": [
@@ -1740,17 +1741,32 @@ class CompiledGraph:
         memo: dict,
     ) -> list[tuple[dict[str, Any], list[float]]]:
         result: list[tuple[dict[str, Any], list[float]]] = []
+        light_targets = []
+        for output in self._light_outputs:
+            target_spec = output.inputs[5] if len(output.inputs) > 5 else None
+            light_targets.append((
+                output,
+                frozenset(target_spec.link[0].channels)
+                if target_spec is not None and target_spec.link is not None
+                else None,
+            ))
         for index, fx in ctx.fixtures:
             if not fx.get("audio_sync", True):
                 continue
             fixture_id = fx.get("id", index)
             values = [0.0, 1.0, 1.0, 1.0, 0.0, 0.5, 0.5]
-            for output in self._light_outputs:
-                target = output.holders["target"].value
-                if not _matches_target(target, fx, index):
+            first_channel = (
+                (int(fx.get("universe", 1)) - 1) * 512
+                + int(fx.get("start_addr", 1))
+            )
+            for output, target_channels in light_targets:
+                if target_channels is not None:
+                    if first_channel not in target_channels:
+                        continue
+                elif not _matches_target(output.holders["target"].value, fx, index):
                     continue
                 for slot, spec in enumerate(output.inputs):
-                    if spec.link is None:
+                    if slot == 5 or spec.link is None:
                         continue
                     source, source_slot = spec.link
                     evaluated = self._eval_node(
