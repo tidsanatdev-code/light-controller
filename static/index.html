@@ -18,6 +18,9 @@
       --amber: #f59e0b;
       --emerald: #10b981;
       --rose: #f43f5e;
+      --tab-pill: rgba(14,165,233,0.07);
+      --tab-slide: 220ms;
+      --tab-ease: cubic-bezier(0.22, 1, 0.36, 1);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -805,6 +808,7 @@
 
     /* Tab bar */
     .tabbar {
+      position: relative;
       display: flex;
       align-items: stretch;
       gap: 1px;
@@ -818,6 +822,8 @@
     }
     .tabbar::-webkit-scrollbar { display: none; }
     .tab {
+      position: relative;
+      z-index: 1;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -832,10 +838,43 @@
       color: var(--muted);
       font-size: 12px;
       font-weight: 650;
+      transition: color 150ms;
     }
     .tab:hover { color: var(--text); background: #1a1a20; }
     .tab.is-active { color: var(--sky); border-bottom-color: var(--sky); background: transparent; }
     .tab .icon { width: 15px; height: 15px; }
+    .tabbar.has-indicator .tab.is-active { border-bottom-color: transparent; }
+    .tab-indicator {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 0;
+      height: 0;
+      z-index: 0;
+      pointer-events: none;
+      opacity: 0;
+      transition: left var(--tab-slide) var(--tab-ease), top var(--tab-slide) var(--tab-ease),
+                  width var(--tab-slide) var(--tab-ease), height var(--tab-slide) var(--tab-ease);
+    }
+    .tabbar.has-indicator .tab-indicator { opacity: 1; }
+    .tabbar.has-indicator .tab-indicator.is-hidden { opacity: 0; }
+    .tab-indicator.is-instant { transition: none; }
+    .tab-indicator::before {
+      content: "";
+      position: absolute;
+      inset: 5px 2px;
+      border-radius: 6px;
+      background: var(--tab-pill);
+    }
+    .tab-indicator::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 2px;
+      background: var(--sky);
+    }
 
     .tab-content { flex: 1 1 auto; min-height: 0; display: flex; position: relative; }
     .tab-panel { flex: 1 1 auto; min-width: 0; min-height: 0; }
@@ -1649,6 +1688,7 @@
     /* Compact / slit: top bar and tab bar share one row. ?dock=1 forces it. */
     body.layout-compact .app { padding: 0; }
     body.layout-compact .chrome {
+      position: relative;
       display: flex;
       align-items: stretch;
       flex: 0 0 34px;
@@ -1862,6 +1902,7 @@
       </header>
 
       <nav id="tabBar" class="tabbar" role="tablist" aria-label="Workspace">
+        <span id="tabIndicator" class="tab-indicator" aria-hidden="true"></span>
         <button id="tabBtn-stage" class="tab is-active" role="tab" aria-selected="true" aria-controls="stageCard" tabindex="0" data-tab="stage" onclick="activateTab('stage')">
           <svg class="icon" aria-hidden="true"><use href="#i-stage"></use></svg><span>Stage</span>
         </button>
@@ -5538,6 +5579,64 @@
       return TAB_ORDER.includes(raw) ? raw : null;
     }
 
+    // ---- Sliding tab indicator (progressive enhancement) ----
+    const tabIndicatorEl = document.getElementById("tabIndicator");
+    const tabBarEl = document.getElementById("tabBar");
+    let tabIndicatorPlaced = false;
+    let tabIndicatorRaf = 0;
+    let tabIndicatorObserver = null;
+    let tabIndicatorObservedTab = null;
+
+    function observeIndicatorTab(btn) {
+      if (!tabIndicatorObserver || !btn || tabIndicatorObservedTab === btn) return;
+      if (tabIndicatorObservedTab) tabIndicatorObserver.unobserve(tabIndicatorObservedTab);
+      tabIndicatorObserver.observe(btn);
+      tabIndicatorObservedTab = btn;
+    }
+
+    function positionTabIndicator(animate) {
+      if (!tabIndicatorEl || !tabBarEl) return;
+      const btn = tabBarEl.querySelector(".tab.is-active");
+      if (btn) observeIndicatorTab(btn);
+      const parent = tabIndicatorEl.offsetParent;
+      const btnRect = btn ? btn.getBoundingClientRect() : null;
+      if (!parent || !btnRect || btnRect.width === 0) {
+        tabIndicatorEl.classList.add("is-hidden");
+        return;
+      }
+      if (!animate) tabIndicatorEl.classList.add("is-instant");
+      const parentRect = parent.getBoundingClientRect();
+      tabIndicatorEl.style.left = `${btnRect.left - parentRect.left - parent.clientLeft + parent.scrollLeft}px`;
+      tabIndicatorEl.style.top = `${btnRect.top - parentRect.top - parent.clientTop + parent.scrollTop}px`;
+      tabIndicatorEl.style.width = `${btnRect.width}px`;
+      tabIndicatorEl.style.height = `${btnRect.height}px`;
+      tabIndicatorEl.classList.remove("is-hidden");
+      tabBarEl.classList.add("has-indicator");
+      tabIndicatorPlaced = true;
+      if (!animate) {
+        void tabIndicatorEl.offsetWidth;
+        requestAnimationFrame(() => tabIndicatorEl.classList.remove("is-instant"));
+      }
+    }
+
+    if (typeof ResizeObserver === "function") {
+      tabIndicatorObserver = new ResizeObserver(() => positionTabIndicator(false));
+      const chrome = document.querySelector(".chrome");
+      if (chrome) tabIndicatorObserver.observe(chrome);
+      const active = tabBarEl && tabBarEl.querySelector(".tab.is-active");
+      if (active) observeIndicatorTab(active);
+    }
+    window.addEventListener("resize", () => {
+      if (tabIndicatorRaf) return;
+      tabIndicatorRaf = requestAnimationFrame(() => {
+        tabIndicatorRaf = 0;
+        positionTabIndicator(false);
+      });
+    });
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => positionTabIndicator(false));
+    }
+
     function activateTab(tab, options = {}) {
       let next = normalizeTab(tab);
       if (IS_POPOUT_MODE) next = "stage";
@@ -5552,6 +5651,7 @@
         btn.setAttribute("aria-selected", on ? "true" : "false");
         btn.tabIndex = on ? 0 : -1;
       });
+      positionTabIndicator(changed && tabIndicatorPlaced);
       document.querySelectorAll("[data-tab-panel]").forEach((panel) => {
         panel.hidden = panel.dataset.tabPanel !== next;
       });
@@ -5655,6 +5755,7 @@
     function updateCompactLayout() {
       const compact = DOCK_FORCED || compactHeightQuery.matches || compactSlitQuery.matches;
       document.body.classList.toggle("layout-compact", compact);
+      positionTabIndicator(false);
       if (activeTab === "stage") {
         measureStage(true);
         stageLastDrawAt = 0;
