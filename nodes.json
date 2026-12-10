@@ -2,13 +2,6 @@
   "version": 1,
   "nodes": [
     {
-      "id": 1,
-      "type": "input.current_look",
-      "x": 40.0,
-      "y": 120.0,
-      "params": {}
-    },
-    {
       "id": 10,
       "type": "input.audio",
       "x": 40.0,
@@ -16,13 +9,11 @@
       "params": {}
     },
     {
-      "id": 2,
-      "type": "output.light",
-      "x": 478.0,
-      "y": 93.0,
-      "params": {
-        "target": "all"
-      }
+      "id": 1,
+      "type": "input.current_look",
+      "x": 40.0,
+      "y": 120.0,
+      "params": {}
     },
     {
       "id": 11,
@@ -33,6 +24,15 @@
         "peak": 1.0,
         "decay": 0.15,
         "curve": "linear"
+      }
+    },
+    {
+      "id": 2,
+      "type": "output.light",
+      "x": 455.0,
+      "y": 84.0,
+      "params": {
+        "target": "all"
       }
     },
     {
