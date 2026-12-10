@@ -21,14 +21,28 @@ MAX_NODES = 128
 MAX_LINKS = 512
 MAX_GRAPH_BYTES = 256 * 1024
 MAX_LIGHT_OUTPUTS = 8
+MAX_DMX_OUTPUTS = 8
 MAX_NODE_ID = 100000
 
 FLOAT = "float"
 COLOR = "color"
+DMX = "dmx"
+EXPR = "expr"
+
+OUTPUT_TYPES = frozenset(("output.light", "output.dmx"))
+SELECT_PARAM_KEYS = frozenset(("universe", "channel", "limit_from", "limit_to"))
 
 
 class GraphError(Exception):
     """A graph was rejected; the running graph must keep running."""
+
+
+class ExprError(GraphError):
+    """A selection expression is invalid."""
+
+    def __init__(self, message: str, position: int = 1) -> None:
+        self.position = int(position)
+        super().__init__(f"{message} at position {self.position}")
 
 
 # ---------------------------------------------------------------------------
@@ -68,8 +82,9 @@ def _param(
     min_value: float | None = None,
     max_value: float | None = None,
     options: list[str] | None = None,
+    var: str | None = None,
 ) -> dict:
-    return {
+    item = {
         "key": key,
         "kind": kind,
         "min": min_value,
@@ -77,6 +92,9 @@ def _param(
         "default": default,
         "options": options,
     }
+    if var is not None:
+        item["var"] = var
+    return item
 
 
 _RAMP_BLACK_WHITE = [
@@ -480,6 +498,19 @@ NODE_CATALOG: list[dict[str, Any]] = [
         "params": [],
     },
     {
+        "type": "dmx.select",
+        "title": "DMX Channel Selector",
+        "category": "DMX",
+        "inputs": [],
+        "outputs": [_output("Target", "Target", DMX)],
+        "params": [
+            _param("universe", "expr", "1", var="u"),
+            _param("channel", "expr", "1", var="x"),
+            _param("limit_from", "int", 1, min_value=1, max_value=512),
+            _param("limit_to", "int", 512, min_value=1, max_value=512),
+        ],
+    },
+    {
         "type": "output.light",
         "title": "Light Output",
         "category": "Output",
@@ -497,6 +528,17 @@ NODE_CATALOG: list[dict[str, Any]] = [
                 options=["all", "washes", "heads", "left", "right", "even", "odd"],
             ),
         ],
+    },
+    {
+        "type": "output.dmx",
+        "title": "DMX Output",
+        "category": "Output",
+        "inputs": [
+            _input("Data", "Data", FLOAT, 0.0, True, min_value=0.0, max_value=1.0),
+            _input("Target", "Target", DMX, None),
+        ],
+        "outputs": [],
+        "params": [],
     },
 ]
 
@@ -557,6 +599,411 @@ def _coord(value: Any) -> float:
     if not math.isfinite(number):
         return 0.0
     return max(-1e6, min(1e6, number))
+
+
+# ---------------------------------------------------------------------------
+# Selection expressions (hand-written tokenizer and parser, never eval)
+# ---------------------------------------------------------------------------
+
+EXPR_MAX_LENGTH = 120
+EXPR_MAX_TOKENS = 200
+EXPR_MAX_DEPTH = 24
+EXPR_MAX_NUMBER = 1e9
+
+_EXPR_TWO_CHAR = ("||", "&&", "==", "!=", "<=", ">=", "//")
+_EXPR_SINGLE_CHAR = set("+-*/%()<>=!,^")
+_EXPR_FUNCTIONS = ("abs", "min", "max")
+
+
+def _tokenize_expression(text: Any, var: str) -> list[tuple[str, Any, int]]:
+    if var not in ("x", "u"):
+        raise ExprError("expression variable must be 'x' or 'u'", 1)
+    if not isinstance(text, str):
+        raise ExprError("expression must be text", 1)
+    if len(text) > EXPR_MAX_LENGTH:
+        raise ExprError(f"expression is longer than {EXPR_MAX_LENGTH} characters", 1)
+    for index, char in enumerate(text):
+        if ord(char) > 127:
+            raise ExprError("non-ASCII character", index + 1)
+
+    source = text.lower()
+    tokens: list[tuple[str, Any, int]] = []
+    index = 0
+    while index < len(source):
+        char = source[index]
+        if char.isspace():
+            index += 1
+            continue
+        if len(tokens) >= EXPR_MAX_TOKENS:
+            raise ExprError(f"expression has more than {EXPR_MAX_TOKENS} tokens", index + 1)
+        if char.isdigit() or (
+            char == "." and index + 1 < len(source) and source[index + 1].isdigit()
+        ):
+            start = index
+            while index < len(source) and source[index].isdigit():
+                index += 1
+            if index < len(source) and source[index] == ".":
+                index += 1
+                while index < len(source) and source[index].isdigit():
+                    index += 1
+            try:
+                number = float(source[start:index])
+            except ValueError as exc:
+                raise ExprError("invalid number", start + 1) from exc
+            if number > EXPR_MAX_NUMBER:
+                raise ExprError(f"number literal is larger than {EXPR_MAX_NUMBER:g}", start + 1)
+            tokens.append(("num", number, start + 1))
+            continue
+        if char.isalpha() or char == "_":
+            start = index
+            while index < len(source) and (source[index].isalnum() or source[index] == "_"):
+                index += 1
+            tokens.append(("name", source[start:index], start + 1))
+            continue
+        if source[index:index + 2] == "**":
+            raise ExprError("use * to multiply; ^ is not supported", index + 1)
+        if source[index:index + 2] in _EXPR_TWO_CHAR:
+            tokens.append(("op", source[index:index + 2], index + 1))
+            index += 2
+            continue
+        if char in _EXPR_SINGLE_CHAR:
+            if char == "^":
+                raise ExprError("use * to multiply; ^ is not supported", index + 1)
+            if char == "=":
+                raise ExprError("use == to compare", index + 1)
+            tokens.append(("op", char, index + 1))
+            index += 1
+            continue
+        raise ExprError(f"unexpected character {char!r}", index + 1)
+    tokens.append(("eof", None, len(source) + 1))
+    return tokens
+
+
+class _ExprParser:
+    def __init__(self, tokens: list[tuple[str, Any, int]], var: str) -> None:
+        self.tokens = tokens
+        self.var = var
+        self.index = 0
+        self.depth = 0
+
+    def parse(self) -> tuple:
+        expression = self._parse_or()
+        token = self._peek()
+        if token[0] != "eof":
+            raise ExprError(f"unexpected token {token[1]!r}", token[2])
+        return expression
+
+    def _peek(self) -> tuple[str, Any, int]:
+        return self.tokens[self.index]
+
+    def _advance(self) -> tuple[str, Any, int]:
+        token = self.tokens[self.index]
+        self.index += 1
+        return token
+
+    def _is_operator(self, token: tuple[str, Any, int], operators: set[str]) -> bool:
+        return token[0] in ("op", "name") and token[1] in operators
+
+    def _match(self, operators: set[str]) -> tuple[str, Any, int] | None:
+        token = self._peek()
+        if self._is_operator(token, operators):
+            self.index += 1
+            return token
+        return None
+
+    def _binary(self, operand, operators: set[str]) -> tuple:
+        left = operand()
+        while True:
+            token = self._match(operators)
+            if token is None:
+                return left
+            right = operand()
+            left = ("bin", token[1], left, right, token[2])
+
+    def _parse_or(self) -> tuple:
+        return self._binary(self._parse_and, {"or", "||"})
+
+    def _parse_and(self) -> tuple:
+        return self._binary(self._parse_not, {"and", "&&"})
+
+    def _parse_not(self) -> tuple:
+        token = self._peek()
+        if self._is_operator(token, {"not", "!"}):
+            self.index += 1
+            return ("un", "not", self._parse_not(), token[2])
+        return self._parse_compare()
+
+    def _parse_compare(self) -> tuple:
+        return self._binary(self._parse_add, {"==", "!=", "<", "<=", ">", ">="})
+
+    def _parse_add(self) -> tuple:
+        return self._binary(self._parse_multiply, {"+", "-"})
+
+    def _parse_multiply(self) -> tuple:
+        return self._binary(self._parse_unary, {"*", "/", "//", "%"})
+
+    def _parse_unary(self) -> tuple:
+        token = self._peek()
+        if token[0] == "op" and token[1] in ("+", "-"):
+            self.index += 1
+            return ("un", token[1], self._parse_unary(), token[2])
+        return self._parse_primary()
+
+    def _enter(self, position: int) -> None:
+        self.depth += 1
+        if self.depth > EXPR_MAX_DEPTH:
+            raise ExprError(f"expression is nested deeper than {EXPR_MAX_DEPTH}", position)
+
+    def _leave(self) -> None:
+        self.depth -= 1
+
+    def _expect(self, value: str) -> tuple[str, Any, int]:
+        token = self._peek()
+        if token[0] != "op" or token[1] != value:
+            raise ExprError(f"expected '{value}'", token[2])
+        self.index += 1
+        return token
+
+    def _parse_primary(self) -> tuple:
+        token = self._peek()
+        if token[0] == "num":
+            self.index += 1
+            return ("num", token[1], token[2])
+        if token[0] == "name":
+            name = token[1]
+            self.index += 1
+            if name == self.var:
+                return ("var", name, token[2])
+            if name in _EXPR_FUNCTIONS:
+                return self._parse_call(name, token[2])
+            raise ExprError(f"unknown name '{name}'", token[2])
+        if token[0] == "op" and token[1] == "(":
+            self.index += 1
+            self._enter(token[2])
+            expression = self._parse_or()
+            self._expect(")")
+            self._leave()
+            return expression
+        if token[0] == "eof":
+            raise ExprError("unexpected end of expression", token[2])
+        raise ExprError(f"unexpected token {token[1]!r}", token[2])
+
+    def _parse_call(self, name: str, position: int) -> tuple:
+        self._expect("(")
+        self._enter(position)
+        arguments: list[tuple] = []
+        if not (self._peek()[0] == "op" and self._peek()[1] == ")"):
+            while True:
+                arguments.append(self._parse_or())
+                separator = self._peek()
+                if separator[0] == "op" and separator[1] == ",":
+                    self.index += 1
+                    continue
+                break
+        self._expect(")")
+        self._leave()
+        if name == "abs" and len(arguments) != 1:
+            raise ExprError("abs() takes exactly one argument", position)
+        if name in ("min", "max") and len(arguments) < 1:
+            raise ExprError(f"{name}() needs at least one argument", position)
+        return ("call", name, tuple(arguments), position)
+
+
+def parse_expression(text: Any, var: str) -> tuple:
+    """Parse a selection expression into a tiny tuple AST."""
+    if var not in ("x", "u"):
+        raise ExprError("expression variable must be 'x' or 'u'", 1)
+    parser = _ExprParser(_tokenize_expression(text, var), var)
+    return parser.parse()
+
+
+def _eval_expression_node(node: tuple, value: float) -> float:
+    kind = node[0]
+    if kind == "num":
+        return float(node[1])
+    if kind == "var":
+        return value
+    if kind == "un":
+        operator = node[1]
+        if operator == "not":
+            return 0.0 if _eval_expression_node(node[2], value) else 1.0
+        operand = _eval_expression_node(node[2], value)
+        return -operand if operator == "-" else operand
+    if kind == "bin":
+        operator = node[1]
+        left = _eval_expression_node(node[2], value)
+        right = _eval_expression_node(node[3], value)
+        if operator in ("or", "||"):
+            return 1.0 if (left or right) else 0.0
+        if operator in ("and", "&&"):
+            return 1.0 if (left and right) else 0.0
+        if operator == "==":
+            return 1.0 if left == right else 0.0
+        if operator == "!=":
+            return 1.0 if left != right else 0.0
+        if operator == "<":
+            return 1.0 if left < right else 0.0
+        if operator == "<=":
+            return 1.0 if left <= right else 0.0
+        if operator == ">":
+            return 1.0 if left > right else 0.0
+        if operator == ">=":
+            return 1.0 if left >= right else 0.0
+        if operator == "+":
+            return left + right
+        if operator == "-":
+            return left - right
+        if operator == "*":
+            return left * right
+        if operator in ("/", "//", "%"):
+            if right == 0.0:
+                return 0.0
+            try:
+                if operator == "/":
+                    return left / right
+                if operator == "//":
+                    return left // right
+                return left % right
+            except (ZeroDivisionError, OverflowError, ValueError):
+                return 0.0
+        return 0.0
+    if kind == "call":
+        name = node[1]
+        arguments = [_eval_expression_node(item, value) for item in node[2]]
+        if name == "abs":
+            return abs(arguments[0])
+        if name == "min":
+            return min(arguments)
+        if name == "max":
+            return max(arguments)
+        return 0.0
+    return 0.0
+
+
+def eval_expression(ast: tuple, value: float) -> float:
+    """Evaluate a parsed expression; non-finite results become 0."""
+    result = _eval_expression_node(ast, float(value))
+    if not math.isfinite(result):
+        return 0.0
+    return result
+
+
+def expression_uses_var(ast: tuple) -> bool:
+    kind = ast[0]
+    if kind == "var":
+        return True
+    if kind == "un":
+        return expression_uses_var(ast[2])
+    if kind == "bin":
+        return expression_uses_var(ast[2]) or expression_uses_var(ast[3])
+    if kind == "call":
+        return any(expression_uses_var(item) for item in ast[2])
+    return False
+
+
+def _selection_bounds(lo: Any, hi: Any) -> tuple[int, int]:
+    try:
+        low = int(lo)
+    except (TypeError, ValueError):
+        low = 1
+    try:
+        high = int(hi)
+    except (TypeError, ValueError):
+        high = 512
+    low = max(1, min(512, low))
+    high = max(1, min(512, high))
+    if low > high:
+        low, high = high, low
+    return low, high
+
+
+def _selector_numbers(
+    ast: tuple,
+    valid_low: int,
+    valid_high: int,
+    loop_low: int,
+    loop_high: int,
+) -> tuple[int, ...]:
+    if not expression_uses_var(ast):
+        number = eval_expression(ast, 0.0)
+        rounded = int(round(number))
+        if abs(number - rounded) > 1e-9 or not valid_low <= rounded <= valid_high:
+            raise ExprError(f"must be a whole number {valid_low} to {valid_high}", 1)
+        if not loop_low <= rounded <= loop_high:
+            return ()
+        return (rounded,)
+    return tuple(
+        number
+        for number in range(loop_low, loop_high + 1)
+        if eval_expression(ast, float(number)) != 0.0
+    )
+
+
+def select_channels(
+    universe_text: Any,
+    channel_text: Any,
+    lo: Any,
+    hi: Any,
+) -> tuple[int, ...]:
+    """Return the sorted global channels an expression pair selects."""
+    universe_ast = parse_expression(universe_text, "u")
+    channel_ast = parse_expression(channel_text, "x")
+    low, high = _selection_bounds(lo, hi)
+    universes = _selector_numbers(universe_ast, 1, 4, 1, 4)
+    channels = _selector_numbers(channel_ast, 1, 512, low, high)
+    return tuple(
+        (universe - 1) * 512 + channel
+        for universe in universes
+        for channel in channels
+    )
+
+
+def preview_selection(
+    universe_text: Any,
+    channel_text: Any,
+    lo: Any,
+    hi: Any,
+) -> dict[str, Any]:
+    """Parse and summarize a selection without raising."""
+    errors: dict[str, str | None] = {"universe": None, "channel": None}
+    universe_ast = channel_ast = None
+    try:
+        universe_ast = parse_expression(universe_text, "u")
+    except ExprError as exc:
+        errors["universe"] = str(exc)
+    try:
+        channel_ast = parse_expression(channel_text, "x")
+    except ExprError as exc:
+        errors["channel"] = str(exc)
+
+    low, high = _selection_bounds(lo, hi)
+    universes: tuple[int, ...] = ()
+    channels: tuple[int, ...] = ()
+    if errors["universe"] is None:
+        try:
+            universes = _selector_numbers(universe_ast, 1, 4, 1, 4)
+        except ExprError as exc:
+            errors["universe"] = str(exc)
+    if errors["channel"] is None:
+        try:
+            channels = _selector_numbers(channel_ast, 1, 512, low, high)
+        except ExprError as exc:
+            errors["channel"] = str(exc)
+
+    if errors["universe"] or errors["channel"]:
+        return {"ok": False, "errors": errors, "count": 0, "summary": ""}
+
+    parts: list[str] = []
+    for universe in universes:
+        head = ",".join(str(channel) for channel in channels[:8])
+        if len(channels) > 8:
+            head += "..."
+        parts.append(f"U{universe}: {len(channels)} ch ({head})")
+    count = len(universes) * len(channels)
+    if len(parts) > 3:
+        parts = parts[:3] + [f"+{len(parts) - 3} more"]
+    summary = ", ".join(parts) if parts else "No channels"
+    return {"ok": True, "errors": errors, "count": count, "summary": summary}
 
 
 # ---------------------------------------------------------------------------
@@ -642,6 +1089,11 @@ def _normalize_param(defn: dict[str, Any], value: Any) -> Any:
         return _normalize_color(value, key)
     if kind == "ramp":
         return _normalize_stops(value)
+    if kind == "expr":
+        if not isinstance(value, str):
+            raise GraphError(f"{key} must be text")
+        parse_expression(value, defn.get("var", "x"))
+        return value
     raise GraphError(f"unknown param kind {kind}")
 
 
@@ -682,7 +1134,7 @@ class _InputSpec:
 class _NodePlan:
     __slots__ = (
         "topo_idx", "node_id", "node_type", "node", "inputs", "holders",
-        "fn", "fixture_dep", "is_output",
+        "fn", "fixture_dep", "is_output", "channels",
     )
 
     def __init__(self, topo_idx, node, inputs, holders, fn, is_output) -> None:
@@ -695,6 +1147,7 @@ class _NodePlan:
         self.fn = fn
         self.fixture_dep = node["type"] == "input.current_look"
         self.is_output = is_output
+        self.channels: tuple[int, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -1083,6 +1536,11 @@ def _eval_hue_shift(plan, ctx, fixture_pair, args, state):
     return [list(colorsys.hsv_to_rgb(h, s, v))]
 
 
+def _eval_dmx_select(plan, ctx, fixture_pair, args, state):
+    # The Target value is the compile-time channel tuple on the plan.
+    return []
+
+
 def _hue_delta(h0: float, h1: float, mode: str) -> float:
     delta = h1 - h0
     if mode == "cw":
@@ -1193,6 +1651,7 @@ _EVALUATORS = {
     "color.combine_rgb": _eval_combine_rgb,
     "color.separate_rgb": _eval_separate_rgb,
     "color.hue_shift": _eval_hue_shift,
+    "dmx.select": _eval_dmx_select,
 }
 
 
@@ -1231,8 +1690,12 @@ class CompiledGraph:
         self.graph = graph
         self._plans = plans
         self._by_id = by_id
-        self._outputs = sorted(
-            (plan for plan in plans if plan.is_output),
+        self._light_outputs = sorted(
+            (plan for plan in plans if plan.node_type == "output.light"),
+            key=lambda plan: plan.node_id,
+        )
+        self._dmx_outputs = sorted(
+            (plan for plan in plans if plan.node_type == "output.dmx"),
             key=lambda plan: plan.node_id,
         )
         self._state: dict[tuple[int, Any], dict[str, Any]] = {}
@@ -1269,14 +1732,20 @@ class CompiledGraph:
 
     def evaluate(self, ctx: Any) -> list[tuple[dict[str, Any], list[float]]]:
         """Return semantic values for every audio_sync fixture (fresh list)."""
-        memo: dict = {}
+        return self._evaluate_fixture_outputs(ctx, {})
+
+    def _evaluate_fixture_outputs(
+        self,
+        ctx: Any,
+        memo: dict,
+    ) -> list[tuple[dict[str, Any], list[float]]]:
         result: list[tuple[dict[str, Any], list[float]]] = []
         for index, fx in ctx.fixtures:
             if not fx.get("audio_sync", True):
                 continue
             fixture_id = fx.get("id", index)
             values = [0.0, 1.0, 1.0, 1.0, 0.0, 0.5, 0.5]
-            for output in self._outputs:
+            for output in self._light_outputs:
                 target = output.holders["target"].value
                 if not _matches_target(target, fx, index):
                     continue
@@ -1307,10 +1776,69 @@ class CompiledGraph:
             result.append((fx, values))
         return result
 
-    def frame(self, ctx: Any) -> list[tuple[int, int]]:
-        """Evaluate one frame and return a fresh (global_channel, byte) list."""
+    def _evaluate_raw_dmx(self, ctx: Any, memo: dict) -> dict[int, int]:
+        protected = getattr(ctx, "protected_channels", None) or set()
+        guard = getattr(ctx, "flash_guard", None)
+        guard_raw = bool(getattr(ctx, "guard_raw_dmx", True))
+        raw: dict[int, int] = {}
+        for output in self._dmx_outputs:
+            if len(output.inputs) < 2:
+                continue
+            target_spec = output.inputs[1]
+            if target_spec.link is None:
+                continue
+            selector = target_spec.link[0]
+            channels = selector.channels
+            if not channels:
+                continue
+            data_spec = output.inputs[0]
+            if data_spec.link is not None:
+                source, source_slot = data_spec.link
+                evaluated = self._eval_node(source, None, (0, {}), ctx, memo)
+                value = evaluated[source_slot] if source_slot < len(evaluated) else 0.0
+            elif data_spec.holder is not None:
+                value = data_spec.holder.value
+            elif data_spec.constant is not None:
+                value = data_spec.constant
+            else:
+                value = 0.0
+            value = _clamp01(value)
+            if guard is not None and guard_raw:
+                value = _clamp01(guard.apply(
+                    ("dmx", output.node_id),
+                    ctx.now,
+                    value,
+                    1.0,
+                    1.0,
+                    1.0,
+                    1.0,
+                ))
+            byte = max(0, min(255, int(round(value * 255.0))))
+            for channel in channels:
+                if channel in protected:
+                    continue
+                raw[channel] = byte
+        return raw
+
+    def selected_raw_channels(self) -> set[int]:
+        """Every channel a connected DMX Output currently selects."""
+        channels: set[int] = set()
+        for output in self._dmx_outputs:
+            if len(output.inputs) < 2:
+                continue
+            target_spec = output.inputs[1]
+            if target_spec.link is not None:
+                channels.update(target_spec.link[0].channels)
+        return channels
+
+    def frame_split(
+        self,
+        ctx: Any,
+    ) -> tuple[list[tuple[int, int]], dict[int, int]]:
+        """Evaluate one frame once; return fixture channels and raw DMX bytes."""
         started = time.perf_counter()
-        values = self.evaluate(ctx)
+        memo: dict = {}
+        values = self._evaluate_fixture_outputs(ctx, memo)
         guard = getattr(ctx, "flash_guard", None)
         if guard is not None:
             for fx, fixture_values in values:
@@ -1326,6 +1854,7 @@ class CompiledGraph:
         channels: list[tuple[int, int]] = []
         for fx, fixture_values in values:
             channels.extend(fixture_channels_from_values(fx, fixture_values))
+        raw = self._evaluate_raw_dmx(ctx, memo)
         elapsed = time.perf_counter() - started
         if elapsed > 0.008:
             self._slow_streak += 1
@@ -1333,6 +1862,12 @@ class CompiledGraph:
                 raise GraphError("graph too slow")
         else:
             self._slow_streak = 0
+        return channels, raw
+
+    def frame(self, ctx: Any) -> list[tuple[int, int]]:
+        """Evaluate one frame and return a fresh (global_channel, byte) list."""
+        channels, raw = self.frame_split(ctx)
+        channels.extend(sorted(raw.items()))
         return channels
 
     # -- live params --------------------------------------------------------
@@ -1356,8 +1891,20 @@ class CompiledGraph:
             normalized = _normalize_widget(input_def, value)
         else:
             normalized = _normalize_param(definition, value)
+        new_channels: tuple[int, ...] | None = None
+        if plan.node_type == "dmx.select" and key in SELECT_PARAM_KEYS:
+            candidate = copy.deepcopy(plan.node["params"])
+            candidate[key] = normalized
+            new_channels = select_channels(
+                candidate["universe"],
+                candidate["channel"],
+                candidate["limit_from"],
+                candidate["limit_to"],
+            )
         holder.value = normalized
         plan.node["params"][key] = copy.deepcopy(normalized)
+        if new_channels is not None:
+            plan.channels = new_channels
         return normalized
 
     def prune_fixtures(self, live_ids: set) -> None:
@@ -1408,7 +1955,12 @@ def _normalize_node(raw: Any, catalog: dict[str, dict[str, Any]]) -> dict[str, A
     params: dict[str, Any] = {}
     for key, definition in param_defs.items():
         value = raw_params.get(key, definition["default"])
-        params[key] = _normalize_param(definition, copy.deepcopy(value))
+        try:
+            params[key] = _normalize_param(definition, copy.deepcopy(value))
+        except GraphError as exc:
+            if definition["kind"] == "expr":
+                raise GraphError(f"node {node_id} field '{key}': {exc}") from exc
+            raise
     for key, input_def in widget_defs.items():
         if key in raw_params:
             params[key] = _normalize_widget(input_def, raw_params[key])
@@ -1463,12 +2015,16 @@ def _normalize_links(
         used_inputs.add(key)
         source_type = source_entry["outputs"][source_slot]["type"]
         target_type = target_entry["inputs"][target_slot]["type"]
-        if source_type == COLOR and target_type == FLOAT:
-            raise GraphError(
-                f"color output on node {source_id} cannot feed a float input on node {target_id}"
-            )
-        if source_type not in (FLOAT, COLOR) or target_type not in (FLOAT, COLOR):
-            raise GraphError("unknown slot type")
+        if source_type == DMX or target_type == DMX:
+            if source_type != DMX or target_type != DMX:
+                raise GraphError("DMX Target can only connect to DMX Target")
+        else:
+            if source_type == COLOR and target_type == FLOAT:
+                raise GraphError(
+                    f"color output on node {source_id} cannot feed a float input on node {target_id}"
+                )
+            if source_type not in (FLOAT, COLOR) or target_type not in (FLOAT, COLOR):
+                raise GraphError("unknown slot type")
         links.append({
             "from": [source_id, source_slot],
             "to": [target_id, target_slot],
@@ -1538,10 +2094,15 @@ def compile_graph(graph_json: Any, catalog: dict[str, dict[str, Any]] | None = N
     links = _normalize_links(raw_links, nodes, catalog)
     order = _topological_order(nodes, links)
 
-    output_count = sum(1 for node in nodes.values() if node["type"] == "output.light")
-    if output_count > MAX_LIGHT_OUTPUTS:
+    light_count = sum(1 for node in nodes.values() if node["type"] == "output.light")
+    if light_count > MAX_LIGHT_OUTPUTS:
         raise GraphError(
-            f"graph has {output_count} Light Output nodes; the maximum is {MAX_LIGHT_OUTPUTS}"
+            f"graph has {light_count} Light Output nodes; the maximum is {MAX_LIGHT_OUTPUTS}"
+        )
+    dmx_count = sum(1 for node in nodes.values() if node["type"] == "output.dmx")
+    if dmx_count > MAX_DMX_OUTPUTS:
+        raise GraphError(
+            f"graph has {dmx_count} DMX Output nodes; the maximum is {MAX_DMX_OUTPUTS}"
         )
 
     incoming: dict[tuple[int, int], tuple[int, int]] = {}
@@ -1555,7 +2116,7 @@ def compile_graph(graph_json: Any, catalog: dict[str, dict[str, Any]] | None = N
     for topo_idx, node_id in enumerate(order):
         node = nodes[node_id]
         entry = catalog[node["type"]]
-        is_output = node["type"] == "output.light"
+        is_output = node["type"] in OUTPUT_TYPES
         param_defs = {item["key"]: item for item in entry["params"]}
         widget_defs = {item["key"]: item for item in entry["inputs"] if item.get("widget")}
         holders = {
@@ -1569,7 +2130,9 @@ def compile_graph(graph_json: Any, catalog: dict[str, dict[str, Any]] | None = N
         for slot, input_def in enumerate(entry["inputs"]):
             source = incoming.get((node_id, slot))
             if source is None:
-                if is_output:
+                if input_def.get("widget") and input_def["key"] in holders:
+                    inputs.append(_InputSpec(holder=holders[input_def["key"]]))
+                elif is_output:
                     inputs.append(_InputSpec())
                 elif input_def["key"] in holders:
                     inputs.append(_InputSpec(holder=holders[input_def["key"]]))
@@ -1590,6 +2153,16 @@ def compile_graph(graph_json: Any, catalog: dict[str, dict[str, Any]] | None = N
         )
         if plan.fn is None and not is_output:
             raise GraphError(f"node type '{node['type']}' has no evaluator")
+        if node["type"] == "dmx.select":
+            try:
+                plan.channels = select_channels(
+                    node["params"]["universe"],
+                    node["params"]["channel"],
+                    node["params"]["limit_from"],
+                    node["params"]["limit_to"],
+                )
+            except ExprError as exc:
+                raise GraphError(f"node {node_id} selection: {exc}") from exc
         if not is_output:
             plan.fixture_dep = (
                 node["type"] in ("input.current_look", "input.fixture")
@@ -1604,6 +2177,18 @@ def compile_graph(graph_json: Any, catalog: dict[str, dict[str, Any]] | None = N
             )
         plans.append(plan)
         by_id[node_id] = plan
+
+    for plan in plans:
+        if plan.node_type != "output.dmx" or not plan.inputs:
+            continue
+        data_spec = plan.inputs[0]
+        if data_spec.link is None:
+            continue
+        if data_spec.link[0].fixture_dep:
+            raise GraphError(
+                "DMX Output 'Data' cannot depend on per-fixture nodes "
+                "(Current Look, Fixture...). Use Audio, Value, Math or Trigger nodes."
+            )
 
     normalized_graph = {
         "version": 1,
@@ -1684,6 +2269,18 @@ def parse_max_flash_hz(value: Any) -> float | None:
         return number
     print(f"[Nodes] Invalid max_flash_hz {value!r}; using 3.0")
     return 3.0
+
+
+def parse_guard_raw_dmx(value: Any) -> bool:
+    """Read nodes.guard_raw_dmx once at startup (default true)."""
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    print(f"[Nodes] Invalid guard_raw_dmx {value!r}; using true")
+    return True
 
 
 class FlashGuard:
@@ -1814,6 +2411,10 @@ class NodeRuntime:
                 f"[Nodes] Flash limit is {self.max_flash_hz:.1f} per second (default 3.0)"
             )
         self.guard = FlashGuard(self.max_flash_hz)
+        self.guard_raw_dmx = parse_guard_raw_dmx(config.get("guard_raw_dmx", True))
+        if not self.guard_raw_dmx:
+            print("[Nodes] Raw DMX flash guard is disabled")
+        self.raw_written: set[int] = set()
         self.enabled = bool(self.enabled)
 
         self.fault: str | None = None
@@ -1824,6 +2425,7 @@ class NodeRuntime:
         self._fixtures_obj: Any = None
         self._fixture_pairs: list[tuple[int, dict[str, Any]]] = []
         self._fixture_ids: set[Any] = set()
+        self._protected_channels: set[int] = set()
         self.rng = rng if rng is not None else random.Random()
         self.buttons: dict[Any, bool] = {}
 
@@ -1912,6 +2514,19 @@ class NodeRuntime:
         self._save_due = float(now) + 1.0
         return normalized
 
+    def take_raw_release(self) -> list[tuple[int, int]]:
+        """Zero every channel this runtime wrote raw, once, and clear them."""
+        zeros = [(channel, 0) for channel in sorted(self.raw_written)]
+        self.raw_written.clear()
+        return zeros
+
+    def raw_channel_keys(self) -> set[int]:
+        """Channels written or currently selected by DMX Outputs."""
+        keys = set(self.raw_written)
+        if self.compiled is not None:
+            keys.update(self.compiled.selected_raw_channels())
+        return keys
+
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = bool(enabled)
         self.fault = None
@@ -1938,6 +2553,20 @@ class NodeRuntime:
         ]
         live_ids = {fx.get("id", index) for index, fx in self._fixture_pairs}
         self._fixture_ids = live_ids
+        protected: set[int] = set()
+        widths = {"RGB": 3, "DRGBW": 5, "MOVING": 7}
+        for _index, fx in self._fixture_pairs:
+            if fx.get("audio_sync", True):
+                continue
+            try:
+                universe = max(1, min(4, int(fx.get("universe", 1))))
+                start = max(1, min(512, int(fx.get("start_addr", 1))))
+            except (TypeError, ValueError):
+                continue
+            width = widths.get(str(fx.get("mode", "DRGBW")).upper(), 5)
+            base = (universe - 1) * 512 + start
+            protected.update(base + offset for offset in range(width))
+        self._protected_channels = protected
         if self.compiled is not None:
             self.compiled.prune_fixtures(live_ids)
 
@@ -1980,10 +2609,18 @@ class NodeRuntime:
             buttons=self.buttons,
             max_flash_hz=self.max_flash_hz,
             rng=self.rng,
+            protected_channels=self._protected_channels,
+            guard_raw_dmx=self.guard_raw_dmx,
         )
         ctx.flash_guard = self.guard
         try:
-            return compiled.frame(ctx)
+            channels, raw_now = compiled.frame_split(ctx)
+            release = self.raw_written - set(raw_now)
+            self.raw_written = set(raw_now)
+            updates = [(channel, 0) for channel in sorted(release)]
+            updates.extend(channels)
+            updates.extend(sorted(raw_now.items()))
+            return updates
         finally:
             self._last_frame_now = now
 
@@ -1992,7 +2629,7 @@ class _RuntimeContext:
     __slots__ = (
         "now", "dt", "resumed", "bass", "mid", "high", "beat", "presence",
         "beat_count", "fixtures", "look", "buttons", "max_flash_hz", "rng",
-        "flash_guard",
+        "flash_guard", "protected_channels", "guard_raw_dmx",
     )
 
     def __init__(self, **values) -> None:

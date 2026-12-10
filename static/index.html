@@ -1570,6 +1570,9 @@
       position: absolute; inset: 0; width: 100%; height: 100%;
       display: block; touch-action: none; cursor: default;
     }
+    #nodeCanvas { cursor: default !important; }
+    #nodeCanvas[style*="se-resize"] { cursor: nwse-resize !important; }
+    #nodeCanvas.nc-grab { cursor: grabbing !important; }
     #nodeCanvas:focus-visible { outline: 2px solid #7dd3fc; outline-offset: -2px; }
     .node-help {
       position: absolute; left: 10px; bottom: 10px;
@@ -1589,6 +1592,11 @@
       pointer-events: none;
     }
     .node-toast.is-info { border-color: var(--border); color: var(--text); }
+    .node-dialog-check {
+      max-width: 240px; margin-top: 4px; font-size: 10.5px;
+      color: var(--muted); white-space: normal;
+    }
+    .node-dialog-check.is-error { color: #fecdd3; }
     .node-footer {
       flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
       padding: 4px 8px; border-top: 1px solid var(--border);
@@ -5679,6 +5687,29 @@
     }
 
     // NODE-UI-START
+    // All Node tab colors and sizes live in this one object; tune them here.
+    const NODE_STYLE = {
+      canvasBg: "#232323", gridMinor: "rgba(255,255,255,0.035)", gridMajor: "rgba(255,255,255,0.07)",
+      gridStep: 20, gridMajorEvery: 5, gridLineWidth: 1, gridMajorLineWidth: 1.5,
+      body: "#303030", bodyOutline: "#141414", radius: 8, outlineWidth: 1,
+      titleHeight: 24, slotHeight: 22, widgetHeight: 22, textSize: 12, titleTextY: 18,
+      titleText: "#e8e8e8", selectedOutline: "#ed5700", activeOutline: "#ffffff",
+      titleChevronSize: 4, titleChevronWidth: 1.5,
+      field: "#3d3d3d", fieldText: "#e0e0e0", fieldLabel: "#b4b4b4", sliderFill: "#4772b3", fieldRadius: 5,
+      fieldActive: "#4a4a4a",
+      fieldMargin: 12, fieldPadding: 8, fieldInsetY: 4, widgetGap: 4,
+      smallTextSize: 10, checkboxSize: 14, checkboxWidth: 2, colorBarHeight: 18,
+      colorWidgetHeight: 26, rampWidgetHeight: 78, buttonWidgetHeight: 30,
+      infoWidgetHeight: 32, infoLineHeight: 12, errorText: "#ff5c5c",
+      comboArrowSpace: 14, comboArrowSize: 4,
+      rampTextGap: 9, rampHintGap: 24, rampMarkerHalf: 5, rampMarkerDrop: 8,
+      rampMarkerOutline: "rgba(255,255,255,0.55)", hitPadding: 4, rampHitRadius: 8,
+      linkWidth: 2.5, socketRadius: 5, socketOutline: "#0d0d0d", socketOutlineWidth: 1.5,
+      socket: { float: "#a1a1a1", color: "#c7c729", dmx: "#5fa8ff" },
+      header: { Input: "#83314a", Math: "#246283", Color: "#6c696f", Trigger: "#4d4d94",
+                Shape: "#a65c1e", Output: "#7a2832", DMX: "#1f7a74" }
+    };
+
     // The Node tab is deliberately self-contained: editor data lives in
     // nodeUi (never in `state`) because snapshots replace `state` wholesale.
     const nodeUi = {
@@ -5709,7 +5740,11 @@
       bannerAction: null,
       resizeObserver: null,
       resizeHooked: false,
-      examplesOpen: false
+      grabHooked: false,
+      examplesOpen: false,
+      previewSocket: null,
+      previewReq: 0,
+      previewWaiters: new Map()
     };
 
     // Ready-made graphs from the JSON block next to the Node panel. The starter
@@ -5735,7 +5770,6 @@
     })();
 
     const NODE_POINTER = (window.LiteGraph && LiteGraph.pointerevents_method) || "mouse";
-    const NODE_RAMP_WIDGET_HEIGHT = 78;
 
     function nodeDeepCopy(value) {
       return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -5926,6 +5960,9 @@
         if (desc.max !== null && desc.max !== undefined) value = Math.min(Number(desc.max), value);
         return value;
       }
+      if (desc.kind === "expr") {
+        return typeof raw === "string" ? raw : String(raw === undefined ? desc.default : raw);
+      }
       if (desc.kind === "color") {
         const value = Array.isArray(raw) ? raw : desc.default;
         return [0, 1, 2].map((i) => nodeClamp(Number(value[i]) || 0, 0, 1));
@@ -5994,6 +6031,9 @@
       if (!entry || !node.widgets) return;
       for (const widget of node.widgets) {
         if (!widget.__paramKey) continue;
+        if (widget.__exprWidget && widget.__draft !== null && widget.__draft !== undefined) {
+          continue;
+        }
         const params = node.properties.params || {};
         let value = params[widget.__paramKey];
         if (value === undefined) {
@@ -6007,6 +6047,7 @@
           widget.name = (params.mode === "toggle") ? "Toggle button" : "Hold button";
         }
       }
+      if (node.type === "dmx.select") nodeScheduleInfoRefresh(node);
     }
 
     function nodeQueueParam(node, key, value) {
@@ -6054,6 +6095,201 @@
       nodeRedraw();
     }
 
+    function nodeEnsurePreviewListener() {
+      if (!ws || nodeUi.previewSocket === ws) return;
+      const socket = ws;
+      nodeUi.previewSocket = socket;
+      socket.addEventListener("message", (ev) => {
+        if (nodeUi.previewSocket !== socket) return;
+        let msg = null;
+        try {
+          msg = JSON.parse(ev.data);
+        } catch (err) {
+          return;
+        }
+        if (!msg || msg.type !== "node_select_preview") return;
+        const waiter = nodeUi.previewWaiters.get(msg.req);
+        if (!waiter) return;
+        nodeUi.previewWaiters.delete(msg.req);
+        clearTimeout(waiter.timer);
+        waiter.resolve(msg);
+      });
+    }
+
+    function nodePreviewTimeout(reason) {
+      const text = reason || "cannot verify, check connection";
+      return {
+        ok: false, timeout: true, count: 0, summary: "",
+        errors: { universe: text, channel: text }
+      };
+    }
+
+    function nodeRequestPreview(payload) {
+      if (!liveConnected) return Promise.resolve(nodePreviewTimeout());
+      nodeEnsurePreviewListener();
+      return new Promise((resolve) => {
+        const req = ++nodeUi.previewReq;
+        const timer = setTimeout(() => {
+          if (!nodeUi.previewWaiters.has(req)) return;
+          nodeUi.previewWaiters.delete(req);
+          resolve(nodePreviewTimeout());
+        }, 1500);
+        nodeUi.previewWaiters.set(req, { resolve, timer });
+        if (!sendMsg({ type: "node_select_preview", req, ...payload })) {
+          nodeUi.previewWaiters.delete(req);
+          clearTimeout(timer);
+          resolve(nodePreviewTimeout());
+        }
+      });
+    }
+
+    function nodeExprDraft(node, key) {
+      const widget = (node.widgets || []).find(
+        (item) => item.__exprWidget && item.__paramKey === key
+      );
+      return widget && widget.__draft !== null && widget.__draft !== undefined
+        ? String(widget.__draft)
+        : null;
+    }
+
+    function nodePreviewPayload(node) {
+      const params = node.properties.params || {};
+      const text = (key, fallback) => {
+        const draft = nodeExprDraft(node, key);
+        if (draft !== null) return draft;
+        return params[key] === undefined ? fallback : String(params[key]);
+      };
+      return {
+        universe: text("universe", "1"),
+        channel: text("channel", "1"),
+        limit_from: Number(params.limit_from ?? 1),
+        limit_to: Number(params.limit_to ?? 512)
+      };
+    }
+
+    function nodePreviewErrorMessage(result) {
+      if (!result) return "cannot verify, check connection";
+      if (result.timeout) return "cannot verify, check connection";
+      const errors = result.errors || {};
+      return errors.channel || errors.universe || result.error || result.summary ||
+        "invalid selection";
+    }
+
+    function nodeSetInfo(node, text, isError) {
+      if (!node || !node.widgets) return;
+      const widget = node.widgets.find((item) => item.__infoWidget);
+      if (!widget) return;
+      widget.value = String(text || "");
+      widget.__error = !!isError;
+      nodeRedraw();
+    }
+
+    function nodeRefreshInfo(node) {
+      if (!node || node.type !== "dmx.select" || !nodeUi.editor) return;
+      if (!nodeUi.graph || !(nodeUi.graph._nodes || []).includes(node)) return;
+      const widget = (node.widgets || []).find((item) => item.__infoWidget);
+      if (!widget) return;
+      if (!liveConnected) {
+        nodeSetInfo(node, "Connect to verify selection", false);
+        return;
+      }
+      const seq = (node.__infoSeq || 0) + 1;
+      node.__infoSeq = seq;
+      nodeRequestPreview(nodePreviewPayload(node)).then((result) => {
+        if (node.__infoSeq !== seq) return;
+        if (!nodeUi.graph || !(nodeUi.graph._nodes || []).includes(node)) return;
+        if (result.ok) nodeSetInfo(node, result.summary, false);
+        else nodeSetInfo(node, nodePreviewErrorMessage(result), true);
+      });
+    }
+
+    function nodeScheduleInfoRefresh(node, delay) {
+      if (!node || node.type !== "dmx.select") return;
+      if (node.__infoTimer) clearTimeout(node.__infoTimer);
+      node.__infoTimer = setTimeout(() => {
+        node.__infoTimer = null;
+        nodeRefreshInfo(node);
+      }, delay === undefined ? 200 : delay);
+    }
+
+    function nodeRefreshAllInfo() {
+      if (!nodeUi.graph) return;
+      let index = 0;
+      for (const node of nodeUi.graph._nodes || []) {
+        if (node.type !== "dmx.select") continue;
+        nodeScheduleInfoRefresh(node, 200 + index * 60);
+        index += 1;
+      }
+    }
+
+    function nodeCommitExpr(node, key, widget, text) {
+      if (!node || !widget) return;
+      widget.__draft = String(text);
+      widget.__draftError = null;
+      widget.__draftPending = true;
+      nodeSetInfo(node, "Checking selection...", false);
+      nodeRedraw();
+      const seq = (widget.__previewSeq || 0) + 1;
+      widget.__previewSeq = seq;
+      nodeRequestPreview(nodePreviewPayload(node)).then((result) => {
+        if (widget.__previewSeq !== seq) return;
+        widget.__draftPending = false;
+        if (!nodeUi.graph || !(nodeUi.graph._nodes || []).includes(node)) return;
+        if (result.ok) {
+          widget.__draft = null;
+          widget.__draftError = null;
+          nodeSetParam(node, key, String(text));
+          nodeSetInfo(node, result.summary, false);
+        } else {
+          const message = nodePreviewErrorMessage(result);
+          widget.__draftError = message;
+          nodeSetInfo(node, message, true);
+          showNodeToast(message, true);
+        }
+        nodeRedraw();
+      });
+    }
+
+    function nodeOpenExprEditor(node, key, widget, event) {
+      if (!nodeUi.canvas || !widget) return;
+      const params = node.properties.params || {};
+      const current = widget.__draft !== null && widget.__draft !== undefined
+        ? String(widget.__draft)
+        : String(params[key] === undefined ? "" : params[key]);
+      const dialog = nodeUi.canvas.prompt(
+        nodeHumanLabel(key),
+        current,
+        (value) => nodeCommitExpr(node, key, widget, value),
+        event,
+        false
+      );
+      if (!dialog) return;
+      const input = dialog.querySelector("input.value");
+      if (!input) return;
+      const check = document.createElement("div");
+      check.className = "node-dialog-check";
+      check.textContent = "Enter to verify and save";
+      dialog.appendChild(check);
+      let liveSeq = 0;
+      let liveTimer = null;
+      input.addEventListener("input", () => {
+        if (liveTimer) clearTimeout(liveTimer);
+        const seq = ++liveSeq;
+        liveTimer = setTimeout(() => {
+          liveTimer = null;
+          const payload = nodePreviewPayload(node);
+          if (key === "universe") payload.universe = input.value;
+          else payload.channel = input.value;
+          nodeRequestPreview(payload).then((result) => {
+            if (seq !== liveSeq || !dialog.parentNode) return;
+            const text = result.ok ? result.summary : nodePreviewErrorMessage(result);
+            check.textContent = text;
+            check.className = `node-dialog-check${result.ok ? "" : " is-error"}`;
+          });
+        }, 200);
+      });
+    }
+
     function nodeAddWidgets(node, entry) {
       for (const param of entry.params || []) {
         const key = param.key;
@@ -6072,17 +6308,27 @@
           if (param.max !== null && param.max !== undefined) options.max = Number(param.max);
           widget = node.addWidget("number", label, Number(node.properties.params[key]) || 0,
             (value) => nodeSetParam(node, key, value), options);
+        } else if (param.kind === "expr") {
+          widget = node.addCustomWidget({
+            name: label, type: "ui_expr", value: String(node.properties.params[key] ?? ""),
+            computeSize: (width) => [width, NODE_STYLE.widgetHeight],
+            draw: (ctx, n, width, y, height) => nodeDrawExprWidget(ctx, n, width, y, height, widget, key),
+            mouse: (event, pos, n) => nodeExprWidgetMouse(event, pos, n, key, widget)
+          });
+          widget.__exprWidget = true;
+          widget.__draft = null;
+          widget.__draftError = null;
         } else if (param.kind === "color") {
           widget = node.addCustomWidget({
             name: label, type: "ui_color", value: node.properties.params[key],
-            computeSize: (width) => [width, 26],
+            computeSize: (width) => [width, NODE_STYLE.colorWidgetHeight],
             draw: (ctx, n, width, y) => nodeDrawColorWidget(ctx, n, width, y, key, label),
             mouse: (event, pos, n) => nodeColorWidgetMouse(event, pos, n, key)
           });
         } else if (param.kind === "ramp") {
           widget = node.addCustomWidget({
             name: label, type: "ui_ramp", value: node.properties.params[key],
-            computeSize: (width) => [width, NODE_RAMP_WIDGET_HEIGHT],
+            computeSize: (width) => [width, NODE_STYLE.rampWidgetHeight],
             draw: (ctx, n, width, y, height) => nodeDrawRampWidget(ctx, n, width, y, height, widget),
             mouse: (event, pos, n) => nodeRampWidgetMouse(event, pos, n, widget)
           });
@@ -6104,40 +6350,52 @@
       if (entry.type === "input.button") {
         const widget = node.addCustomWidget({
           name: "Hold button", type: "ui_button", value: 0,
-          computeSize: (width) => [width, 30],
+          computeSize: (width) => [width, NODE_STYLE.buttonWidgetHeight],
           draw: (ctx, n, width, y, height) => nodeDrawButtonWidget(ctx, n, width, y, height),
           mouse: (event, pos, n) => nodeButtonWidgetMouse(event, pos, n)
         });
         widget.__buttonWidget = true;
         if ((node.properties.params.mode || "hold") === "toggle") widget.name = "Toggle button";
       }
+      if (entry.type === "dmx.select") {
+        const widget = node.addCustomWidget({
+          name: "Selection", type: "ui_info", value: "…",
+          computeSize: (width) => [width, NODE_STYLE.infoWidgetHeight],
+          draw: (ctx, n, width, y) => nodeDrawInfoWidget(ctx, n, width, y, widget)
+        });
+        widget.__infoWidget = true;
+        widget.__error = false;
+      }
       node.setSize(node.computeSize());
     }
 
     function nodeDrawColorWidget(ctx, node, width, y, key, label) {
       const rgb = node.properties.params[key] || [1, 1, 1];
-      const barY = y + 4;
-      const barH = 18;
+      const margin = NODE_STYLE.fieldMargin;
+      const barY = y + NODE_STYLE.fieldInsetY;
+      const barH = NODE_STYLE.colorBarHeight;
       ctx.save();
-      ctx.fillStyle = "#0c0c10";
-      ctx.strokeStyle = "#33333c";
-      ctx.beginPath();
-      ctx.roundRect(14, barY, width - 28, barH, 4);
+      nodeFieldShape(ctx, margin, barY, width - margin * 2, barH);
+      ctx.fillStyle = NODE_STYLE.field;
       ctx.fill();
+      ctx.strokeStyle = NODE_STYLE.bodyOutline;
+      ctx.lineWidth = NODE_STYLE.outlineWidth;
       ctx.stroke();
+      ctx.beginPath();
+      ctx.roundRect(margin + 1, barY + 1, width - margin * 2 - 2, barH - 2,
+        [Math.max(1, NODE_STYLE.fieldRadius - 1)]);
       ctx.fillStyle = nodeRgbToCss(rgb, 1);
-      ctx.beginPath();
-      ctx.roundRect(15, barY + 1, width - 30, barH - 2, 3);
       ctx.fill();
-      ctx.strokeStyle = "rgba(0,0,0,0.55)";
+      ctx.strokeStyle = NODE_STYLE.socketOutline;
       ctx.stroke();
-      ctx.fillStyle = "#f4f4f5";
-      ctx.font = "11px Arial";
+      ctx.fillStyle = NODE_STYLE.fieldText;
+      ctx.font = `${NODE_STYLE.textSize}px Arial`;
+      ctx.textBaseline = "middle";
       ctx.textAlign = "left";
-      ctx.fillText(label, 18, barY + 13);
+      ctx.fillText(label, margin + NODE_STYLE.fieldPadding, barY + barH * 0.5);
       ctx.textAlign = "right";
-      ctx.fillStyle = "rgba(0,0,0,0.72)";
-      ctx.fillText(nodeRgbToHex(rgb), width - 22, barY + 13);
+      ctx.fillStyle = NODE_STYLE.bodyOutline;
+      ctx.fillText(nodeRgbToHex(rgb), width - margin - NODE_STYLE.fieldPadding, barY + barH * 0.5);
       ctx.restore();
     }
 
@@ -6150,54 +6408,170 @@
       return true;
     }
 
+    function nodeFitCanvasText(ctx, text, maxWidth) {
+      const value = String(text);
+      if (ctx.measureText(value).width <= maxWidth) return value;
+      let low = 0;
+      let high = value.length;
+      while (low < high) {
+        const middle = Math.ceil((low + high) / 2);
+        if (ctx.measureText(`${value.slice(0, middle)}…`).width <= maxWidth) low = middle;
+        else high = middle - 1;
+      }
+      return `${value.slice(0, low)}…`;
+    }
+
+    function nodeWrapCanvasText(ctx, text, maxWidth, maxLines) {
+      const words = String(text || "").split(/\s+/);
+      const lines = [];
+      let line = "";
+      for (const word of words) {
+        const candidate = line ? `${line} ${word}` : word;
+        if (ctx.measureText(candidate).width <= maxWidth || !line) {
+          line = candidate;
+        } else {
+          lines.push(line);
+          line = word;
+        }
+        if (lines.length >= maxLines) break;
+      }
+      if (line && lines.length < maxLines) lines.push(line);
+      if (lines.length === maxLines) {
+        const rest = lines[maxLines - 1];
+        if (ctx.measureText(rest).width > maxWidth) {
+          lines[maxLines - 1] = nodeFitCanvasText(ctx, rest, maxWidth);
+        }
+      }
+      return lines;
+    }
+
+    function nodeDrawExprWidget(ctx, node, width, y, height, widget, key) {
+      const params = node.properties.params || {};
+      const draft = widget.__draft;
+      const shown = draft !== null && draft !== undefined
+        ? String(draft)
+        : String(params[key] === undefined ? "" : params[key]);
+      const failed = !!widget.__draftError;
+      const margin = NODE_STYLE.fieldMargin;
+      const padding = NODE_STYLE.fieldPadding;
+      const fieldWidth = Math.max(1, width - margin * 2);
+      const fieldHeight = Math.max(18, height || NODE_STYLE.widgetHeight);
+      ctx.save();
+      nodeFieldShape(ctx, margin, y, fieldWidth, fieldHeight);
+      ctx.fillStyle = widget.__draftPending ? NODE_STYLE.fieldActive : NODE_STYLE.field;
+      ctx.fill();
+      ctx.lineWidth = failed ? NODE_STYLE.checkboxWidth : NODE_STYLE.outlineWidth;
+      ctx.strokeStyle = failed ? NODE_STYLE.errorText : NODE_STYLE.bodyOutline;
+      ctx.stroke();
+      const scale = nodeUi.canvas ? nodeUi.canvas.ds.scale : 1;
+      if (scale > 0.5) {
+        ctx.font = `${NODE_STYLE.textSize}px Arial`;
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "left";
+        ctx.fillStyle = NODE_STYLE.fieldLabel;
+        const label = widget.name || nodeHumanLabel(key);
+        ctx.fillText(label, margin + padding, y + fieldHeight * 0.5);
+        const labelWidth = ctx.measureText(label).width;
+        const textWidth = Math.max(1, fieldWidth - padding * 3 - labelWidth);
+        ctx.textAlign = "right";
+        ctx.fillStyle = failed ? NODE_STYLE.errorText : NODE_STYLE.fieldText;
+        ctx.fillText(
+          nodeFitCanvasText(ctx, shown || "—", textWidth),
+          margin + fieldWidth - padding,
+          y + fieldHeight * 0.5
+        );
+      }
+      ctx.restore();
+    }
+
+    function nodeExprWidgetMouse(event, pos, node, key, widget) {
+      void pos;
+      if (event.type !== NODE_POINTER + "down" || event.button === 2) return false;
+      nodeOpenExprEditor(node, key, widget, event);
+      return true;
+    }
+
+    function nodeDrawInfoWidget(ctx, node, width, y, widget) {
+      const margin = NODE_STYLE.fieldMargin;
+      const padding = NODE_STYLE.fieldPadding;
+      const maxWidth = Math.max(20, width - margin * 2 - padding * 2);
+      const lines = nodeWrapCanvasText(
+        ctx, widget.value || "—", maxWidth, 2
+      );
+      ctx.save();
+      ctx.font = `${NODE_STYLE.smallTextSize}px Arial`;
+      ctx.textBaseline = "top";
+      ctx.textAlign = "left";
+      ctx.fillStyle = widget.__error ? NODE_STYLE.errorText : NODE_STYLE.fieldLabel;
+      const startY = y + NODE_STYLE.fieldInsetY;
+      lines.forEach((line, index) => {
+        ctx.fillText(
+          nodeFitCanvasText(ctx, line, maxWidth),
+          margin + padding,
+          startY + index * NODE_STYLE.infoLineHeight
+        );
+      });
+      ctx.restore();
+    }
+
     function nodeDrawRampWidget(ctx, node, width, y, height, widget) {
       const params = node.properties.params;
       const stops = Array.isArray(params.stops) ? params.stops : [];
       const interpolation = params.interpolation || "linear";
       const colorMode = params.color_mode || "rgb";
       const hueInterp = params.hue_interp || "near";
-      const barX = 12;
-      const barY = y + 5;
-      const barH = 18;
-      const barW = Math.max(20, width - 24);
+      const margin = NODE_STYLE.fieldMargin;
+      const barX = margin;
+      const barY = y + NODE_STYLE.fieldInsetY;
+      const barH = NODE_STYLE.colorBarHeight;
+      const barW = Math.max(20, width - margin * 2);
       widget.__bar = { x: barX, y: barY, w: barW, h: barH };
       ctx.save();
-      ctx.fillStyle = "#0b0b10";
-      ctx.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
+      nodeFieldShape(ctx, barX, barY, barW, barH);
+      ctx.fillStyle = NODE_STYLE.field;
+      ctx.fill();
       const grad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
       for (const sample of nodeRampSamples(stops, interpolation, colorMode, hueInterp, 24)) {
         grad.addColorStop(nodeClamp(sample.pos, 0, 1), nodeRgbToCss(sample.color, sample.alpha));
       }
+      ctx.beginPath();
+      ctx.roundRect(barX + 1, barY + 1, barW - 2, barH - 2,
+        [Math.max(1, NODE_STYLE.fieldRadius - 1)]);
       ctx.fillStyle = grad;
-      ctx.fillRect(barX, barY, barW, barH);
-      ctx.strokeStyle = "#3f3f48";
-      ctx.strokeRect(barX - 0.5, barY - 0.5, barW + 1, barH + 1);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.roundRect(barX, barY, barW, barH);
+      ctx.strokeStyle = NODE_STYLE.bodyOutline;
+      ctx.lineWidth = NODE_STYLE.outlineWidth;
+      ctx.stroke();
       const selected = Math.max(0, Math.min(stops.length - 1, Number(node.__rampSelected) || 0));
       stops.forEach((stop, index) => {
         const x = barX + nodeClamp(Number(stop.pos) || 0, 0, 1) * barW;
         ctx.beginPath();
         ctx.moveTo(x, barY + barH + 1);
-        ctx.lineTo(x - 5, barY + barH + 8);
-        ctx.lineTo(x + 5, barY + barH + 8);
+        ctx.lineTo(x - NODE_STYLE.rampMarkerHalf, barY + barH + NODE_STYLE.rampMarkerDrop);
+        ctx.lineTo(x + NODE_STYLE.rampMarkerHalf, barY + barH + NODE_STYLE.rampMarkerDrop);
         ctx.closePath();
         ctx.fillStyle = nodeRgbToCss(stop.color || [0, 0, 0], stop.alpha === undefined ? 1 : stop.alpha);
         ctx.fill();
-        ctx.strokeStyle = index === selected ? "#7dd3fc" : "rgba(255,255,255,0.55)";
-        ctx.lineWidth = index === selected ? 2 : 1;
+        ctx.strokeStyle = index === selected ? NODE_STYLE.selectedOutline : NODE_STYLE.rampMarkerOutline;
+        ctx.lineWidth = index === selected ? NODE_STYLE.checkboxWidth : NODE_STYLE.outlineWidth;
         ctx.stroke();
       });
-      ctx.lineWidth = 1;
-      ctx.fillStyle = "#d4d4d8";
-      ctx.font = "11px Arial";
+      ctx.lineWidth = NODE_STYLE.outlineWidth;
+      ctx.fillStyle = NODE_STYLE.fieldText;
+      ctx.font = `${NODE_STYLE.textSize}px Arial`;
       ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
       const stop = stops[selected];
       const text = stop
         ? `Stop ${stops.length ? selected + 1 : 0}/${stops.length} · pos ${Number(stop.pos).toFixed(2)} · alpha ${Number(stop.alpha).toFixed(2)}`
         : "Click the bar to add a stop";
-      ctx.fillText(text, barX, barY + barH + 27);
-      ctx.fillStyle = "#8b8b96";
-      ctx.font = "10px Arial";
-      ctx.fillText("Click to edit · drag markers to move", barX, barY + barH + 42);
+      ctx.fillText(text, barX, barY + barH + NODE_STYLE.rampTextGap + NODE_STYLE.textSize);
+      ctx.fillStyle = NODE_STYLE.fieldLabel;
+      ctx.font = `${NODE_STYLE.smallTextSize}px Arial`;
+      ctx.fillText("Click to edit · drag markers to move", barX,
+        barY + barH + NODE_STYLE.rampTextGap + NODE_STYLE.textSize + NODE_STYLE.rampHintGap);
       ctx.restore();
     }
 
@@ -6205,9 +6579,15 @@
       const params = node.properties.params;
       if (!Array.isArray(params.stops)) params.stops = nodeDeepCopy(nodeUi.catalogByType["color.ramp"].params.find((p) => p.key === "stops").default);
       const stops = params.stops;
-      const bar = widget.__bar || { x: 12, y: (widget.last_y || 0) + 5, w: Math.max(20, node.size[0] - 24), h: 18 };
+      const bar = widget.__bar || {
+        x: NODE_STYLE.fieldMargin,
+        y: (widget.last_y || 0) + NODE_STYLE.fieldInsetY,
+        w: Math.max(20, node.size[0] - NODE_STYLE.fieldMargin * 2),
+        h: NODE_STYLE.colorBarHeight
+      };
       const x = pos[0], y = pos[1];
-      const inBar = x >= bar.x - 4 && x <= bar.x + bar.w + 4 && y >= bar.y - 4 && y <= bar.y + bar.h + 12;
+      const inBar = x >= bar.x - NODE_STYLE.hitPadding && x <= bar.x + bar.w + NODE_STYLE.hitPadding &&
+        y >= bar.y - NODE_STYLE.hitPadding && y <= bar.y + bar.h + NODE_STYLE.rampMarkerDrop + NODE_STYLE.hitPadding;
       if (event.type === NODE_POINTER + "down") {
         if ((event.button !== undefined && event.button !== 0) || !inBar) return false;
         const fac = nodeClamp((x - bar.x) / bar.w, 0, 1);
@@ -6216,7 +6596,7 @@
           const d = Math.abs((bar.x + nodeClamp(Number(stop.pos) || 0, 0, 1) * bar.w) - x);
           if (d < distance) { distance = d; nearest = index; }
         });
-        if (nearest >= 0 && distance <= 8) {
+        if (nearest >= 0 && distance <= NODE_STYLE.rampHitRadius) {
           node.__rampSelected = nearest;
         } else {
           if (stops.length >= 32) {
@@ -6265,20 +6645,21 @@
       const down = !!node.__buttonDown;
       const toggle = (node.properties.params.mode || "hold") === "toggle";
       const label = toggle ? (down ? "TOGGLE · ON" : "TOGGLE") : (down ? "HELD" : "HOLD");
-      const barY = y + 5;
-      const barH = Math.max(18, height - 10);
+      const margin = NODE_STYLE.fieldMargin;
+      const barY = y + NODE_STYLE.fieldInsetY;
+      const barH = Math.max(NODE_STYLE.colorBarHeight, height - NODE_STYLE.fieldInsetY * 2);
       ctx.save();
-      ctx.fillStyle = down ? "rgba(14,165,233,0.42)" : "#17171d";
-      ctx.strokeStyle = down ? "#7dd3fc" : "#3a3a44";
-      ctx.lineWidth = down ? 2 : 1;
-      ctx.beginPath();
-      ctx.roundRect(14, barY, width - 28, barH, 5);
+      nodeFieldShape(ctx, margin, barY, width - margin * 2, barH);
+      ctx.fillStyle = down ? NODE_STYLE.sliderFill : NODE_STYLE.field;
       ctx.fill();
+      ctx.strokeStyle = down ? NODE_STYLE.activeOutline : NODE_STYLE.bodyOutline;
+      ctx.lineWidth = down ? NODE_STYLE.checkboxWidth : NODE_STYLE.outlineWidth;
       ctx.stroke();
-      ctx.fillStyle = down ? "#e0f2fe" : "#d4d4d8";
-      ctx.font = "11px Arial";
+      ctx.fillStyle = NODE_STYLE.fieldText;
+      ctx.font = `${NODE_STYLE.textSize}px Arial`;
       ctx.textAlign = "center";
-      ctx.fillText(label, width / 2, barY + barH / 2 + 4);
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, width / 2, barY + barH / 2);
       ctx.restore();
     }
 
@@ -6351,6 +6732,60 @@
       }
       NodeType.title = entry.title;
       NodeType.desc = `Light Controller ${entry.category} node`;
+      NodeType.category = entry.category;
+      NodeType.color = NODE_STYLE.bodyOutline;
+      NodeType.bgcolor = NODE_STYLE.body;
+      NodeType.title_color = NODE_STYLE.header[entry.category] || NODE_STYLE.body;
+      NodeType.title_text_color = NODE_STYLE.titleText;
+      NodeType.shape = LiteGraph.ROUND_SHAPE;
+      NodeType.prototype.getConnectionPos = function (isInput, slotNumber, out) {
+        if (this.flags && this.flags.collapsed) {
+          return LiteGraph.LGraphNode.prototype.getConnectionPos.call(this, isInput, slotNumber, out);
+        }
+        out = out || new Float32Array(2);
+        out[0] = this.pos[0] + (isInput ? 0 : this.size[0]);
+        out[1] = this.pos[1] + (Number(slotNumber) + 0.7) * NODE_STYLE.slotHeight +
+          (this.constructor.slot_start_y || 0);
+        return out;
+      };
+      NodeType.prototype.onDrawTitleBar = function (ctx, titleHeight, size) {
+        const radius = NODE_STYLE.radius;
+        ctx.beginPath();
+        ctx.roundRect(0, -titleHeight, size[0] + 1, titleHeight,
+          this.flags && this.flags.collapsed ? [radius] : [radius, radius, 0, 0]);
+        ctx.fillStyle = NODE_STYLE.header[this.constructor.category] || NODE_STYLE.body;
+        ctx.fill();
+      };
+      NodeType.prototype.onDrawTitleBox = function (ctx, titleHeight) {
+        const cx = titleHeight * 0.5;
+        const cy = -titleHeight * 0.5;
+        const size = NODE_STYLE.titleChevronSize;
+        ctx.beginPath();
+        if (this.flags && this.flags.collapsed) {
+          ctx.moveTo(cx - size, cy + size * 0.5);
+          ctx.lineTo(cx, cy - size * 0.5);
+          ctx.lineTo(cx + size, cy + size * 0.5);
+        } else {
+          ctx.moveTo(cx - size, cy - size * 0.5);
+          ctx.lineTo(cx, cy + size * 0.5);
+          ctx.lineTo(cx + size, cy - size * 0.5);
+        }
+        ctx.strokeStyle = this.mouseOver ? NODE_STYLE.activeOutline : NODE_STYLE.titleText;
+        ctx.lineWidth = NODE_STYLE.titleChevronWidth;
+        ctx.stroke();
+      };
+      NodeType.prototype.onDrawBackground = function (ctx, graphCanvas) {
+        if (this.flags && this.flags.collapsed) return;
+        ctx.beginPath();
+        if (graphCanvas && graphCanvas.ds.scale < 0.5) {
+          ctx.rect(0, 0, this.size[0], this.size[1]);
+        } else {
+          ctx.roundRect(0, 0, this.size[0], this.size[1], [NODE_STYLE.radius]);
+        }
+        ctx.strokeStyle = NODE_STYLE.bodyOutline;
+        ctx.lineWidth = NODE_STYLE.outlineWidth;
+        ctx.stroke();
+      };
       return NodeType;
     }
 
@@ -6367,11 +6802,245 @@
       return true;
     }
 
+    function nodeFieldShape(ctx, x, y, width, height) {
+      const radius = Math.min(NODE_STYLE.fieldRadius, height * 0.5);
+      ctx.beginPath();
+      ctx.roundRect(x, y, width, height, [radius]);
+    }
+
+    function nodeWidgetNumberText(widget) {
+      const precision = widget.options && widget.options.precision !== undefined
+        ? widget.options.precision
+        : 3;
+      return Number(widget.value).toFixed(precision);
+    }
+
+    function nodeWidgetDisplayValue(widget) {
+      let value = widget.value;
+      const values = widget.options && widget.options.values;
+      if (values) {
+        const list = values.constructor === Function ? values() : values;
+        if (list && list.constructor !== Array) value = list[widget.value];
+      }
+      return String(value);
+    }
+
+    function nodeDrawNodeWidgets(node, posY, ctx, activeWidget) {
+      if (!node.widgets || !node.widgets.length) return 0;
+      const width = node.size[0];
+      const H = LiteGraph.NODE_WIDGET_HEIGHT;
+      const showText = this.ds.scale > 0.5;
+      const margin = NODE_STYLE.fieldMargin;
+      const padding = NODE_STYLE.fieldPadding;
+      let y = posY + 2;
+      ctx.save();
+      ctx.globalAlpha = this.editor_alpha;
+      for (const widget of node.widgets) {
+        if (widget.y) y = widget.y;
+        widget.last_y = y;
+        const widgetWidth = widget.width || width;
+        const fieldWidth = Math.max(1, widgetWidth - margin * 2);
+        const fieldColor = activeWidget === widget ? NODE_STYLE.fieldActive : NODE_STYLE.field;
+        if (widget.disabled) ctx.globalAlpha *= 0.5;
+        const type = widget.type;
+        if (type === "button") {
+          if (widget.clicked) {
+            widget.clicked = false;
+            this.dirty_canvas = true;
+          }
+          nodeFieldShape(ctx, margin, y, fieldWidth, H);
+          ctx.fillStyle = fieldColor;
+          ctx.fill();
+          ctx.lineWidth = NODE_STYLE.outlineWidth;
+          ctx.strokeStyle = NODE_STYLE.bodyOutline;
+          ctx.stroke();
+          if (showText) {
+            ctx.fillStyle = NODE_STYLE.fieldText;
+            ctx.font = `${NODE_STYLE.textSize}px Arial`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(widget.label || widget.name, widgetWidth * 0.5, y + H * 0.5);
+          }
+        } else if (type === "toggle") {
+          nodeFieldShape(ctx, margin, y, fieldWidth, H);
+          ctx.fillStyle = fieldColor;
+          ctx.fill();
+          ctx.lineWidth = NODE_STYLE.outlineWidth;
+          ctx.strokeStyle = NODE_STYLE.bodyOutline;
+          ctx.stroke();
+          if (showText) {
+            ctx.fillStyle = NODE_STYLE.fieldLabel;
+            ctx.font = `${NODE_STYLE.textSize}px Arial`;
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillText(widget.label || widget.name, margin + padding, y + H * 0.5);
+          }
+          const box = NODE_STYLE.checkboxSize;
+          const boxX = widgetWidth - margin - padding - box;
+          const boxY = y + (H - box) * 0.5;
+          ctx.beginPath();
+          ctx.roundRect(boxX, boxY, box, box, [Math.min(3, NODE_STYLE.fieldRadius)]);
+          ctx.fillStyle = widget.value ? NODE_STYLE.sliderFill : fieldColor;
+          ctx.fill();
+          ctx.strokeStyle = NODE_STYLE.fieldLabel;
+          ctx.lineWidth = NODE_STYLE.outlineWidth;
+          ctx.stroke();
+          if (widget.value) {
+            ctx.beginPath();
+            ctx.moveTo(boxX + box * 0.22, boxY + box * 0.52);
+            ctx.lineTo(boxX + box * 0.43, boxY + box * 0.73);
+            ctx.lineTo(boxX + box * 0.78, boxY + box * 0.28);
+            ctx.lineWidth = NODE_STYLE.checkboxWidth;
+            ctx.strokeStyle = NODE_STYLE.fieldText;
+            ctx.stroke();
+          }
+        } else if (type === "number" || type === "combo" || type === "slider") {
+          nodeFieldShape(ctx, margin, y, fieldWidth, H);
+          ctx.fillStyle = fieldColor;
+          ctx.fill();
+          const options = widget.options || {};
+          if (type === "number" || type === "slider") {
+            const min = Number(options.min);
+            const max = Number(options.max);
+            if (Number.isFinite(min) && Number.isFinite(max) && max > min) {
+              const ratio = nodeClamp((Number(widget.value) - min) / (max - min), 0, 1);
+              ctx.save();
+              nodeFieldShape(ctx, margin, y, fieldWidth, H);
+              ctx.clip();
+              ctx.fillStyle = NODE_STYLE.sliderFill;
+              ctx.fillRect(margin, y, fieldWidth * ratio, H);
+              ctx.restore();
+            }
+          }
+          nodeFieldShape(ctx, margin, y, fieldWidth, H);
+          ctx.lineWidth = NODE_STYLE.outlineWidth;
+          ctx.strokeStyle = NODE_STYLE.bodyOutline;
+          ctx.stroke();
+          if (showText) {
+            ctx.font = `${NODE_STYLE.textSize}px Arial`;
+            ctx.textBaseline = "middle";
+            ctx.textAlign = "left";
+            ctx.fillStyle = NODE_STYLE.fieldLabel;
+            ctx.fillText(widget.label || widget.name, margin + padding, y + H * 0.5);
+            ctx.textAlign = "right";
+            ctx.fillStyle = NODE_STYLE.fieldText;
+            const right = widgetWidth - margin - padding - (type === "combo" ? NODE_STYLE.comboArrowSpace : 0);
+            ctx.fillText(type === "combo" ? nodeWidgetDisplayValue(widget) : nodeWidgetNumberText(widget), right, y + H * 0.5);
+            if (type === "combo") {
+              const size = NODE_STYLE.comboArrowSize;
+              const ax = widgetWidth - margin - padding - size * 2;
+              const ay = y + H * 0.5 - size * 0.5;
+              ctx.beginPath();
+              ctx.moveTo(ax, ay);
+              ctx.lineTo(ax + size * 2, ay);
+              ctx.lineTo(ax + size, ay + size);
+              ctx.closePath();
+              ctx.fillStyle = NODE_STYLE.fieldLabel;
+              ctx.fill();
+            }
+          }
+        } else if (type === "string" || type === "text") {
+          nodeFieldShape(ctx, margin, y, fieldWidth, H);
+          ctx.fillStyle = fieldColor;
+          ctx.fill();
+          ctx.lineWidth = NODE_STYLE.outlineWidth;
+          ctx.strokeStyle = NODE_STYLE.bodyOutline;
+          ctx.stroke();
+          if (showText) {
+            ctx.font = `${NODE_STYLE.textSize}px Arial`;
+            ctx.textBaseline = "middle";
+            ctx.textAlign = "left";
+            ctx.fillStyle = NODE_STYLE.fieldLabel;
+            ctx.fillText(widget.label || widget.name, margin + padding, y + H * 0.5);
+            ctx.textAlign = "right";
+            ctx.fillStyle = NODE_STYLE.fieldText;
+            ctx.fillText(String(widget.value).slice(0, 30), widgetWidth - margin - padding, y + H * 0.5);
+          }
+        } else if (widget.draw) {
+          widget.draw(ctx, node, widgetWidth, y, H);
+        }
+        ctx.globalAlpha = this.editor_alpha;
+        y += (widget.computeSize ? widget.computeSize(widgetWidth)[1] : H) + NODE_STYLE.widgetGap;
+      }
+      ctx.restore();
+      ctx.textAlign = "left";
+      return 0;
+    }
+
+    function nodeDrawCanvasGrid(canvas, ctx, area) {
+      const scale = canvas.ds.scale || 1;
+      ctx.save();
+      ctx.fillStyle = NODE_STYLE.canvasBg;
+      ctx.fillRect(area[0], area[1], area[2], area[3]);
+      const drawLines = (spacing, color, lineWidth) => {
+        ctx.beginPath();
+        const startX = Math.floor(area[0] / spacing) * spacing;
+        const startY = Math.floor(area[1] / spacing) * spacing;
+        const endX = area[0] + area[2];
+        const endY = area[1] + area[3];
+        for (let x = startX; x <= endX; x += spacing) {
+          ctx.moveTo(x, area[1]);
+          ctx.lineTo(x, endY);
+        }
+        for (let y = startY; y <= endY; y += spacing) {
+          ctx.moveTo(area[0], y);
+          ctx.lineTo(endX, y);
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lineWidth / scale;
+        ctx.stroke();
+      };
+      if (NODE_STYLE.gridStep * scale >= 6) {
+        drawLines(NODE_STYLE.gridStep, NODE_STYLE.gridMinor, NODE_STYLE.gridLineWidth);
+      }
+      drawLines(NODE_STYLE.gridStep * NODE_STYLE.gridMajorEvery, NODE_STYLE.gridMajor, NODE_STYLE.gridMajorLineWidth);
+      ctx.restore();
+    }
+
+    function nodeDrawNodeSockets(ctx, node, scale) {
+      const radius = NODE_STYLE.socketRadius;
+      const pos = new Float32Array(2);
+      const drawSlots = (isInput, slots) => {
+        for (let i = 0; i < slots.length; i++) {
+          const slot = slots[i];
+          node.getConnectionPos(isInput, i, pos);
+          const x = pos[0] - node.pos[0];
+          const y = pos[1] - node.pos[1];
+          ctx.beginPath();
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+          ctx.fillStyle = NODE_STYLE.socket[slot.type] || NODE_STYLE.socket.float;
+          ctx.fill();
+          ctx.lineWidth = NODE_STYLE.socketOutlineWidth / Math.max(0.5, scale || 1);
+          ctx.strokeStyle = NODE_STYLE.socketOutline;
+          ctx.stroke();
+        }
+      };
+      if (node.inputs) drawSlots(true, node.inputs);
+      if (node.outputs) drawSlots(false, node.outputs);
+    }
+
     function nodePatchLiteGraphOnce() {
       if (!window.LiteGraph || LiteGraph.__lightControllerPatched) return;
       LiteGraph.__lightControllerPatched = true;
+      LiteGraph.NODE_TITLE_HEIGHT = NODE_STYLE.titleHeight;
+      LiteGraph.NODE_TITLE_TEXT_Y = NODE_STYLE.titleTextY;
+      LiteGraph.NODE_SLOT_HEIGHT = NODE_STYLE.slotHeight;
+      LiteGraph.NODE_WIDGET_HEIGHT = NODE_STYLE.widgetHeight;
+      LiteGraph.NODE_TEXT_SIZE = NODE_STYLE.textSize;
+      LiteGraph.NODE_TITLE_COLOR = NODE_STYLE.titleText;
+      LiteGraph.NODE_SELECTED_TITLE_COLOR = NODE_STYLE.activeOutline;
+      LiteGraph.NODE_TEXT_COLOR = NODE_STYLE.fieldLabel;
+      LiteGraph.NODE_DEFAULT_COLOR = NODE_STYLE.bodyOutline;
+      LiteGraph.NODE_DEFAULT_BGCOLOR = NODE_STYLE.body;
+      LiteGraph.NODE_DEFAULT_BOXCOLOR = NODE_STYLE.fieldLabel;
+      LiteGraph.NODE_BOX_OUTLINE_COLOR = NODE_STYLE.selectedOutline;
+      LiteGraph.WIDGET_BGCOLOR = NODE_STYLE.field;
+      LiteGraph.WIDGET_OUTLINE_COLOR = NODE_STYLE.bodyOutline;
+      LiteGraph.WIDGET_TEXT_COLOR = NODE_STYLE.fieldText;
+      LiteGraph.WIDGET_SECONDARY_TEXT_COLOR = NODE_STYLE.fieldLabel;
       const originalValid = LiteGraph.isValidConnection;
       LiteGraph.isValidConnection = function (a, b) {
+        if (a === "dmx" || b === "dmx") return a === "dmx" && b === "dmx";
         if (a === "float" && b === "color") return true;
         if (a === "color" && b === "float") return false;
         return originalValid.apply(this, arguments);
@@ -6388,10 +7057,24 @@
           showNodeToast("Color output cannot feed a Float input. Use Separate RGB.");
           return null;
         }
+        if (output && input && (output.type === "dmx" || input.type === "dmx") &&
+            !(output.type === "dmx" && input.type === "dmx")) {
+          showNodeToast("DMX Target only connects to DMX Target");
+          return null;
+        }
         return originalConnect.apply(this, arguments);
       };
-      LiteGraph.LGraphCanvas.link_type_colors["float"] = "#a1a1aa";
-      LiteGraph.LGraphCanvas.link_type_colors["color"] = "#eab308";
+      LiteGraph.LGraphCanvas.link_type_colors["float"] = NODE_STYLE.socket.float;
+      LiteGraph.LGraphCanvas.link_type_colors["color"] = NODE_STYLE.socket.color;
+      LiteGraph.LGraphCanvas.link_type_colors["dmx"] = NODE_STYLE.socket.dmx;
+      LiteGraph.LGraphCanvas.prototype.drawNodeWidgets = nodeDrawNodeWidgets;
+      const originalDrawNode = LiteGraph.LGraphCanvas.prototype.drawNode;
+      LiteGraph.LGraphCanvas.prototype.drawNode = function (node, ctx) {
+        originalDrawNode.call(this, node, ctx);
+        if (!this.live_mode && !node.flags.collapsed && (node.inputs || node.outputs)) {
+          nodeDrawNodeSockets(ctx, node, this.ds.scale);
+        }
+      };
     }
 
     function ensureNodeEditor() {
@@ -6408,13 +7091,23 @@
         canvas.bgcanvas = el;
         canvas.bgctx = canvas.ctx;
         canvas.clear_background = true;
-        canvas.clear_background_color = "#0b0b10";
+        canvas.clear_background_color = NODE_STYLE.canvasBg;
+        canvas.background_image = null;
+        canvas.round_radius = NODE_STYLE.radius;
+        canvas.connections_width = NODE_STYLE.linkWidth;
+        canvas.render_shadows = false;
+        canvas.use_gradients = false;
+        canvas.highquality_render = false;
         canvas.show_info = false;
         canvas.render_canvas_border = false;
         canvas.allow_searchbox = true;
         canvas.allow_dragcanvas = true;
-        canvas.default_connection_color_byType = { float: "#a1a1aa", color: "#eab308" };
-        canvas.default_connection_color_byTypeOff = { float: "#63636b", color: "#8a6d13" };
+        canvas.default_connection_color_byType = Object.assign({}, NODE_STYLE.socket);
+        canvas.default_connection_color_byTypeOff = Object.assign({}, NODE_STYLE.socket);
+        canvas.onDrawBackground = function (ctx, visibleArea) {
+          nodeDrawCanvasGrid(this, ctx, visibleArea);
+        };
+        el.style.backgroundColor = NODE_STYLE.canvasBg;
         canvas.onNodeMoved = () => scheduleNodeStructural();
         canvas.onNodeSelected = (selected) => {
           if (nodeUi.rampNode && selected !== nodeUi.rampNode) closeNodeRampEditor();
@@ -6426,10 +7119,12 @@
         };
         graph.onNodeAdded = (node) => {
           nodeEnsureIdentity(node);
+          if (node.type === "dmx.select") nodeScheduleInfoRefresh(node);
           if (!nodeUi.loading) scheduleNodeStructural();
         };
         graph.onNodeRemoved = (node) => {
           if (node.__buttonDown) nodeReleaseButton(node, true);
+          if (node.__infoTimer) clearTimeout(node.__infoTimer);
           if (nodeUi.rampNode === node) closeNodeRampEditor();
           if (!nodeUi.loading) scheduleNodeStructural();
         };
@@ -6461,6 +7156,23 @@
             fitNodeView();
           }
         });
+        if (!nodeUi.grabHooked) {
+          nodeUi.grabHooked = true;
+          const syncGrab = () => {
+            el.classList.toggle("nc-grab", !!(nodeUi.canvas && nodeUi.canvas.dragging_canvas));
+          };
+          const releaseGrab = () => el.classList.remove("nc-grab");
+          el.addEventListener("pointermove", syncGrab, { passive: true });
+          el.addEventListener("pointerdown", syncGrab);
+          el.addEventListener("pointerup", releaseGrab);
+          el.addEventListener("pointercancel", releaseGrab);
+          document.addEventListener("pointerup", releaseGrab, true);
+          document.addEventListener("pointercancel", releaseGrab, true);
+          document.addEventListener("keyup", (event) => {
+            if (event.code === "Space") releaseGrab();
+          });
+          window.addEventListener("blur", releaseGrab);
+        }
         resizeNodeCanvas();
         if (nodeUi.lastSnapshot && nodeUi.lastSnapshot.graph) {
           nodeLoadGraphFrom(nodeUi.lastSnapshot.graph, nodeUi.lastSnapshot.graph_rev, true, {});
@@ -6575,6 +7287,7 @@
       if (fit) fitNodeView();
       hideNodeBanner();
       nodeUpdateGraphInfo();
+      nodeRefreshAllInfo();
       nodeRedraw();
       return true;
     }
@@ -6816,6 +7529,7 @@
         showNodeChanged();
       }
       nodeUpdateGraphInfo();
+      nodeRefreshAllInfo();
       void msg;
     }
 
@@ -6875,6 +7589,13 @@
       const entry = nodeUi.catalogByType[node.type];
       const key = String(msg.key || "");
       if (!entry) return;
+      for (const widget of node.widgets || []) {
+        if (widget.__exprWidget && widget.__paramKey === key) {
+          widget.__draft = null;
+          widget.__draftError = null;
+          widget.__draftPending = false;
+        }
+      }
       node.properties.params[key] = nodeSanitizeValue(entry, key, msg.value);
       nodeSyncWidgets(node);
       if (nodeUi.rampNode === node) nodeRenderRampEditor();

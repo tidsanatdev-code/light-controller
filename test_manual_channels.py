@@ -1509,6 +1509,30 @@ class ApiBlackoutClampTests(unittest.IsolatedAsyncioTestCase):
             app.state.audio_paused_by_blackout = original_flag
             app.state.manual_channels = original_manual
 
+    async def test_blackout_zeroes_raw_dmx_channels(self) -> None:
+        captured: list[list[tuple[int, int]]] = []
+
+        async def fake_set_channels(updates, force: bool = False) -> None:
+            captured.append(list(updates))
+
+        original_enabled = app.state.audio_enabled
+        original_flag = app.state.audio_paused_by_blackout
+        original_manual = dict(app.state.manual_channels)
+        original_raw = set(app.state.nodes.raw_written)
+        try:
+            app.state.nodes.raw_written = {812}
+            with mock.patch.object(app.qlc, "set_channels", fake_set_channels), \
+                    mock.patch.object(app.ui_hub, "broadcast", mock.AsyncMock()):
+                result = await app.api_blackout(2)
+            self.assertEqual(result["universe"], 2)
+            self.assertIn((812, 0), captured[0])
+            self.assertEqual(app.state.nodes.raw_written, set())
+        finally:
+            app.state.audio_enabled = original_enabled
+            app.state.audio_paused_by_blackout = original_flag
+            app.state.manual_channels = original_manual
+            app.state.nodes.raw_written = original_raw
+
 
 class NodeGoldenTests(unittest.TestCase):
     """Golden reference: the refactor must not change any DMX byte."""
@@ -1613,7 +1637,10 @@ class NodeGlueTests(unittest.TestCase):
         "mh_pan_range", "mh_tilt_range", "bass", "mid", "high", "beat", "presence",
         "audio_enabled",
     )
-    _RUNTIME_ATTRS = ("enabled", "fault", "graph", "graph_rev", "compiled", "guard", "path")
+    _RUNTIME_ATTRS = (
+        "enabled", "fault", "graph", "graph_rev", "compiled", "guard", "path",
+        "raw_written",
+    )
 
     def setUp(self) -> None:
         self._saved = {name: getattr(app.state, name) for name in self._ATTRS}
@@ -1660,7 +1687,11 @@ class NodeGlueTests(unittest.TestCase):
     def test_default_config_has_nodes_section(self) -> None:
         self.assertEqual(
             app.DEFAULT_CONFIG["nodes"],
-            {"enable_on_start": False, "max_flash_hz": 3.0},
+            {
+                "enable_on_start": False,
+                "max_flash_hz": 3.0,
+                "guard_raw_dmx": True,
+            },
         )
 
     def test_nodes_off_matches_legacy_engine(self) -> None:
@@ -1710,6 +1741,57 @@ class NodeGlueTests(unittest.TestCase):
         second = app.build_engine_updates(100.02, 0.0)
         self.assertEqual(first, second)
         self.assertIsNot(first, second)
+
+    def _dmx_graph(self):
+        return {
+            "version": 1,
+            "nodes": [
+                {"id": 1, "type": "input.value", "params": {"value": 1.0}},
+                {"id": 2, "type": "dmx.select", "params": {
+                    "universe": "4", "channel": "500",
+                    "limit_from": 1, "limit_to": 512,
+                }},
+                {"id": 3, "type": "output.dmx"},
+            ],
+            "links": [
+                {"from": [1, 0], "to": [3, 0]},
+                {"from": [2, 0], "to": [3, 1]},
+            ],
+        }
+
+    def _install_dmx(self):
+        compiled = nodegraph.compile_graph(self._dmx_graph())
+        app.state.nodes.compiled = compiled
+        app.state.nodes.graph = compiled.graph
+        app.state.nodes.enabled = True
+        app.state.nodes.fault = None
+        app.state.nodes.raw_written = set()
+        app.state.nodes._fixtures_obj = None
+
+    def test_nodes_off_releases_raw_dmx_once(self) -> None:
+        self._install_dmx()
+        first = dict(app.build_engine_updates(100.0, 0.0))
+        self.assertEqual(first[2036], 255)
+        app.state.nodes.enabled = False
+        second = dict(app.build_engine_updates(100.02, 0.0))
+        self.assertEqual(second[2036], 0)
+        third = dict(app.build_engine_updates(100.04, 0.0))
+        self.assertNotIn(2036, third)
+
+    def test_fault_releases_raw_dmx_once(self) -> None:
+        self._install_dmx()
+        self.assertEqual(dict(app.build_engine_updates(100.0, 0.0))[2036], 255)
+        app.state.nodes.fault = "boom"
+        second = dict(app.build_engine_updates(100.02, 0.0))
+        self.assertEqual(second[2036], 0)
+        third = dict(app.build_engine_updates(100.04, 0.0))
+        self.assertNotIn(2036, third)
+
+    def test_engine_keys_include_raw_dmx_channels(self) -> None:
+        self._install_dmx()
+        self.assertIn((4, 500), app.state.engine_channel_keys())
+        app.build_engine_updates(100.0, 0.0)
+        self.assertIn((4, 500), app.state.engine_channel_keys())
 
     def test_uploaded_config_keeps_the_running_nodes_section(self) -> None:
         config = copy.deepcopy(app.DEFAULT_CONFIG)

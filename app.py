@@ -163,7 +163,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         {"id": "truss_1", "label": "Back Truss", "y": 0.12},
         {"id": "truss_2", "label": "Front Truss", "y": 0.29},
     ],
-    "nodes": {"enable_on_start": False, "max_flash_hz": 3.0},
+    "nodes": {"enable_on_start": False, "max_flash_hz": 3.0, "guard_raw_dmx": True},
     "fixtures": [
         {
             "id": "fx_1",
@@ -905,7 +905,15 @@ class RigState:
                 continue
             for ch, _value in compute_fixture_channels(fx, idx, 0.0):
                 keys.add(channel_key(ch))
+        nodes = getattr(self, "nodes", None)
+        if nodes is not None:
+            for ch in nodes.raw_channel_keys():
+                keys.add(channel_key(ch))
         return keys
+
+    def take_raw_dmx_release(self) -> list[tuple[int, int]]:
+        """Zeroes for every raw DMX channel the nodes wrote, once."""
+        return self.nodes.take_raw_release()
 
     def release_engine_manual_channels(self) -> None:
         """Drop manual overrides that the engine is about to drive again."""
@@ -2141,7 +2149,7 @@ def build_engine_updates(now: float, phase: float) -> list[tuple[int, int]]:
         except Exception as exc:
             nodes.latch_fault(exc)
 
-    updates: list[tuple[int, int]] = []
+    updates: list[tuple[int, int]] = state.nodes.take_raw_release()
     for idx, fx in enumerate(state.fixtures):
         if fx.get("audio_sync", True):
             updates.extend(compute_fixture_channels(fx, idx, phase))
@@ -2462,6 +2470,7 @@ async def api_blackout(universe: int):
     offset = (target - 1) * 512
     zeros = [(offset + i + 1, 0) for i in range(count)]
     async with qlc.frame_lock:
+        zeros.extend(state.take_raw_dmx_release())
         state.manual_channels.clear()
         await qlc.set_channels(zeros, force=True)
     await ui_hub.broadcast(get_full_snapshot())
@@ -2471,6 +2480,7 @@ async def api_blackout(universe: int):
 @app.websocket("/ws")
 async def dashboard_ws(ws: WebSocket):
     await ui_hub.connect(ws)
+    preview_times: list[float] = []
     try:
         await ws.send_text(json.dumps(get_full_snapshot()))
         while True:
@@ -2499,6 +2509,52 @@ async def dashboard_ws(ws: WebSocket):
                         f"long/s={cp['long_rate']:.1f} max={cp['long_max']:.0f}ms "
                         f"writes/s={cp['writes_rate']:.0f}"
                     )
+
+            elif mtype == "node_select_preview":
+                now_preview = time.monotonic()
+                preview_times[:] = [
+                    stamp for stamp in preview_times if now_preview - stamp < 1.0
+                ]
+                if len(preview_times) < 20:
+                    preview_times.append(now_preview)
+                    req = msg.get("req")
+                    universe = msg.get("universe")
+                    channel = msg.get("channel")
+                    if not isinstance(universe, str) or not isinstance(channel, str):
+                        result = {
+                            "ok": False,
+                            "errors": {
+                                "universe": None if isinstance(universe, str) else "must be text",
+                                "channel": None if isinstance(channel, str) else "must be text",
+                            },
+                            "count": 0,
+                            "summary": "",
+                        }
+                    else:
+                        try:
+                            limit_from = int(msg.get("limit_from", 1))
+                            limit_to = int(msg.get("limit_to", 512))
+                        except (TypeError, ValueError):
+                            limit_from, limit_to = 1, 512
+                        try:
+                            result = nodegraph.preview_selection(
+                                universe, channel, limit_from, limit_to
+                            )
+                        except Exception as exc:
+                            result = {
+                                "ok": False,
+                                "errors": {"universe": str(exc), "channel": str(exc)},
+                                "count": 0,
+                                "summary": "",
+                            }
+                    try:
+                        await ws.send_text(json.dumps({
+                            "type": "node_select_preview",
+                            "req": req,
+                            **result,
+                        }))
+                    except Exception:
+                        pass
 
             elif mtype == "upload_config":
                 raw_json = str(msg.get("raw_json", ""))
@@ -2648,6 +2704,7 @@ async def dashboard_ws(ws: WebSocket):
                 offset = (univ - 1) * 512
                 zeros = [(offset + i + 1, 0) for i in range(count)]
                 async with qlc.frame_lock:
+                    zeros.extend(state.take_raw_dmx_release())
                     state.manual_channels.clear()
                     await qlc.set_channels(zeros, force=True)
                 await ui_hub.broadcast(get_full_snapshot())

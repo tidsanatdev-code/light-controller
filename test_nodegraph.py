@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import io
 import json
@@ -9,6 +10,7 @@ import math
 import random
 import re
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -210,10 +212,12 @@ class CatalogTests(unittest.TestCase):
                 "color.combine_rgb",
                 "color.separate_rgb",
                 "color.hue_shift",
+                "dmx.select",
                 "output.light",
+                "output.dmx",
             },
         )
-        self.assertEqual(len(types), 28)
+        self.assertEqual(len(types), 30)
 
     def test_catalog_entry_shape(self) -> None:
         for entry in nodegraph.NODE_CATALOG:
@@ -226,11 +230,14 @@ class CatalogTests(unittest.TestCase):
                 self.assertIn("key", item)
                 self.assertIn("name", item)
                 self.assertIn("type", item)
-                self.assertIn(item["type"], ("float", "color"))
+                self.assertIn(item["type"], ("float", "color", "dmx"))
             for item in entry["outputs"]:
-                self.assertIn(item["type"], ("float", "color"))
+                self.assertIn(item["type"], ("float", "color", "dmx"))
             for item in entry["params"]:
-                self.assertIn(item["kind"], ("float", "int", "bool", "enum", "color", "ramp"))
+                self.assertIn(
+                    item["kind"],
+                    ("float", "int", "bool", "enum", "color", "ramp", "expr"),
+                )
 
     def test_catalog_json_is_a_copy(self) -> None:
         first = nodegraph.catalog_json()
@@ -2203,6 +2210,510 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual((channels[2], channels[3], channels[4]), (255, 0, 0))
         self.assertEqual((channels[11], channels[12], channels[13]), (0, 255, 255))
         self.assertEqual((channels[21], channels[22], channels[23]), (255, 0, 0))
+
+
+class ExpressionParserTests(unittest.TestCase):
+    def _eval(self, text, value=0.0, var="x"):
+        return nodegraph.eval_expression(nodegraph.parse_expression(text, var), value)
+
+    def test_accepts_the_examples(self) -> None:
+        self.assertEqual(self._eval("5"), 5.0)
+        self.assertEqual(self._eval("2+3"), 5.0)
+        self.assertEqual(self._eval("2.0"), 2.0)
+        self.assertEqual(self._eval("2*3+4"), 10.0)
+        self.assertEqual(self._eval("2*(3+4)"), 14.0)
+        self.assertEqual(self._eval("x%2==1", 3), 1.0)
+        self.assertEqual(self._eval("x%2==1", 4), 0.0)
+        self.assertEqual(self._eval("x%2==1 and x<=16", 15), 1.0)
+        self.assertEqual(self._eval("x%2==1 and x<=16", 17), 0.0)
+        self.assertEqual(self._eval("x-5", 6), 1.0)
+        self.assertEqual(self._eval("x-5", 5), 0.0)
+        self.assertEqual(self._eval("u==2", 2, var="u"), 1.0)
+        self.assertEqual(self._eval("u==2", 1, var="u"), 0.0)
+
+    def test_boolean_unary_and_functions(self) -> None:
+        self.assertEqual(self._eval("not 0"), 1.0)
+        self.assertEqual(self._eval("not 3"), 0.0)
+        self.assertEqual(self._eval("!0"), 1.0)
+        self.assertEqual(self._eval("0 or 2"), 1.0)
+        self.assertEqual(self._eval("0 && 2"), 0.0)
+        self.assertEqual(self._eval("abs(-3)"), 3.0)
+        self.assertEqual(self._eval("min(4,2,7)"), 2.0)
+        self.assertEqual(self._eval("max(4,2)"), 4.0)
+
+    def test_comparisons(self) -> None:
+        self.assertEqual(self._eval("3<4"), 1.0)
+        self.assertEqual(self._eval("4<=4"), 1.0)
+        self.assertEqual(self._eval("4>3"), 1.0)
+        self.assertEqual(self._eval("4>=5"), 0.0)
+        self.assertEqual(self._eval("4==4"), 1.0)
+        self.assertEqual(self._eval("4!=4"), 0.0)
+
+    def test_division_by_zero_and_non_finite_become_zero(self) -> None:
+        for text in ("1/0", "1//0", "1%0", "x/0", "x%0"):
+            with self.subTest(text=text):
+                self.assertEqual(self._eval(text, 2), 0.0)
+        self.assertEqual(self._eval("x*10", 1e308), 0.0)
+
+    def test_rejects_the_examples(self) -> None:
+        cases = {
+            "abc": "unknown name 'abc'",
+            "y": "unknown name 'y'",
+            "x%2=1": "use == to compare",
+            "x^2": "use * to multiply",
+            "x**2": "use * to multiply",
+            "1+": "unexpected end of expression",
+            "(1": "expected ')'",
+        }
+        for text, message in cases.items():
+            with self.subTest(text=text):
+                with self.assertRaises(nodegraph.ExprError) as caught:
+                    nodegraph.parse_expression(text, "x")
+                self.assertIn(message, str(caught.exception))
+                self.assertGreaterEqual(caught.exception.position, 1)
+
+    def test_limits(self) -> None:
+        with self.assertRaises(nodegraph.ExprError):
+            nodegraph.parse_expression("1" * 121, "x")
+        with self.assertRaises(nodegraph.ExprError):
+            nodegraph.parse_expression("(" * 25 + "1" + ")" * 25, "x")
+        with self.assertRaises(nodegraph.ExprError):
+            nodegraph.parse_expression("x" + "é", "x")
+        with self.assertRaises(nodegraph.ExprError):
+            nodegraph.parse_expression(("1+" * 100) + "1", "x")
+        with self.assertRaises(nodegraph.ExprError):
+            nodegraph.parse_expression("1000000001", "x")
+        nodegraph.parse_expression("(" * 24 + "1" + ")" * 24, "x")
+        nodegraph.parse_expression("1000000000", "x")
+
+    def test_expression_uses_var(self) -> None:
+        self.assertFalse(nodegraph.expression_uses_var(nodegraph.parse_expression("2+3", "x")))
+        self.assertTrue(nodegraph.expression_uses_var(nodegraph.parse_expression("x-5", "x")))
+        self.assertTrue(nodegraph.expression_uses_var(nodegraph.parse_expression("not x", "x")))
+        self.assertTrue(nodegraph.expression_uses_var(nodegraph.parse_expression("min(x,1)", "x")))
+
+    def test_no_eval_scan(self) -> None:
+        banned = {"eval", "exec", "compile", "__import__"}
+        for name in ("nodegraph.py", "app.py"):
+            tree = ast.parse((Path(__file__).resolve().parent / name).read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    self.assertNotIn(node.func.id, banned, name)
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        self.assertNotIn(alias.name, {"ast", "importlib"}, name)
+                if isinstance(node, ast.ImportFrom):
+                    self.assertNotIn(node.module, {"ast", "importlib"}, name)
+
+
+class SelectionTests(unittest.TestCase):
+    def test_odd_channels(self) -> None:
+        channels = nodegraph.select_channels("1", "x%2==1", 1, 512)
+        self.assertEqual(channels, tuple(range(1, 512, 2)))
+        self.assertEqual(len(channels), 256)
+        self.assertEqual(channels[-1], 511)
+
+    def test_plain_numbers(self) -> None:
+        self.assertEqual(nodegraph.select_channels("1", "5", 1, 512), (5,))
+        self.assertEqual(nodegraph.select_channels("1", "2+3", 1, 512), (5,))
+        self.assertEqual(nodegraph.select_channels("1", "2.0", 1, 512), (2,))
+        self.assertEqual(nodegraph.select_channels("1", "x", 1, 3), (1, 2, 3))
+        self.assertEqual(nodegraph.select_channels("1", "5", 6, 20), ())
+        for text in ("0", "513", "1/0"):
+            with self.subTest(text=text):
+                with self.assertRaises(nodegraph.ExprError) as caught:
+                    nodegraph.select_channels("1", text, 1, 512)
+                self.assertIn("must be a whole number 1 to 512", str(caught.exception))
+        self.assertEqual(nodegraph.select_channels("1", "x%0", 1, 512), ())
+
+    def test_channel_expression_can_limit_itself(self) -> None:
+        self.assertEqual(
+            nodegraph.select_channels("1", "x%2==1 and x<=16", 1, 512),
+            (1, 3, 5, 7, 9, 11, 13, 15),
+        )
+        self.assertEqual(len(nodegraph.select_channels("1", "x-5", 1, 512)), 511)
+        self.assertNotIn(5, nodegraph.select_channels("1", "x-5", 1, 512))
+
+    def test_universe_expressions(self) -> None:
+        self.assertEqual(
+            nodegraph.select_channels("u==2", "x<=16", 1, 512),
+            tuple(range(513, 529)),
+        )
+        self.assertEqual(nodegraph.select_channels("u==2 and u==3", "x", 1, 512), ())
+
+    def test_limits_are_clamped_and_swapped(self) -> None:
+        self.assertEqual(nodegraph.select_channels("1", "x", 10, 12), (10, 11, 12))
+        self.assertEqual(nodegraph.select_channels("1", "x", 12, 10), (10, 11, 12))
+        self.assertEqual(len(nodegraph.select_channels("1", "x", 0, 513)), 512)
+
+    def test_preview_summary(self) -> None:
+        result = nodegraph.preview_selection("1", "x%2==1", 1, 512)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["count"], 256)
+        self.assertEqual(result["summary"], "U1: 256 ch (1,3,5,7,9,11,13,15...)")
+        self.assertEqual(result["errors"], {"universe": None, "channel": None})
+
+    def test_preview_errors_and_empty_selection(self) -> None:
+        result = nodegraph.preview_selection("1", "x%2=1", 1, 512)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["count"], 0)
+        self.assertIn("use == to compare", result["errors"]["channel"])
+        self.assertIsNone(result["errors"]["universe"])
+        empty = nodegraph.preview_selection("1", "x>512", 1, 512)
+        self.assertTrue(empty["ok"])
+        self.assertEqual(empty["count"], 0)
+        self.assertEqual(empty["summary"], "U1: 0 ch ()")
+
+    def test_preview_lists_three_universes_then_more(self) -> None:
+        result = nodegraph.preview_selection("u<=5", "x<=10", 1, 512)
+        self.assertEqual(result["count"], 40)
+        self.assertIn("U1: 10 ch", result["summary"])
+        self.assertIn("U3: 10 ch", result["summary"])
+        self.assertNotIn("U4:", result["summary"])
+        self.assertIn("+1 more", result["summary"])
+
+
+def dmx_graph(
+    *,
+    value=1.0,
+    universe="1",
+    channel="1",
+    limit_from=1,
+    limit_to=512,
+    dmx_id=3,
+    selector_id=2,
+):
+    nodes = [
+        make_node(1, "input.value", {"value": value}),
+        make_node(selector_id, "dmx.select", {
+            "universe": universe,
+            "channel": channel,
+            "limit_from": limit_from,
+            "limit_to": limit_to,
+        }),
+        make_node(dmx_id, "output.dmx"),
+    ]
+    links = [
+        make_link(1, 0, dmx_id, 0),
+        make_link(selector_id, 0, dmx_id, 1),
+    ]
+    return make_graph(nodes, links)
+
+
+class DmxCatalogAndCompileTests(unittest.TestCase):
+    def test_catalog_describes_the_new_nodes(self) -> None:
+        selector = _catalog_entry("dmx.select")
+        self.assertEqual(selector["title"], "DMX Channel Selector")
+        self.assertEqual(selector["category"], "DMX")
+        self.assertEqual(selector["inputs"], [])
+        self.assertEqual(selector["outputs"][0]["key"], "Target")
+        self.assertEqual(selector["outputs"][0]["type"], "dmx")
+        params = {item["key"]: item for item in selector["params"]}
+        self.assertEqual(params["universe"]["kind"], "expr")
+        self.assertEqual(params["universe"]["var"], "u")
+        self.assertEqual(params["channel"]["kind"], "expr")
+        self.assertEqual(params["channel"]["var"], "x")
+        self.assertEqual((params["limit_from"]["default"], params["limit_from"]["min"], params["limit_from"]["max"]), (1, 1, 512))
+        self.assertEqual((params["limit_to"]["default"], params["limit_to"]["min"], params["limit_to"]["max"]), (512, 1, 512))
+
+        output = _catalog_entry("output.dmx")
+        self.assertEqual(output["title"], "DMX Output")
+        self.assertEqual(output["category"], "Output")
+        self.assertEqual([(item["key"], item["type"]) for item in output["inputs"]], [
+            ("Data", "float"), ("Target", "dmx"),
+        ])
+        self.assertTrue(output["inputs"][0]["widget"])
+        self.assertEqual(output["inputs"][0]["default"], 0.0)
+        self.assertFalse(output["inputs"][1]["widget"])
+
+    def test_compiles_and_writes_raw_bytes(self) -> None:
+        compiled = nodegraph.compile_graph(dmx_graph(value=0.5))
+        channels = compiled.frame(make_ctx(fixtures=[]))
+        self.assertEqual(channels, [(1, 128)])
+
+    def test_unlinked_target_writes_nothing(self) -> None:
+        graph = make_graph(
+            [make_node(1, "input.value", {"value": 1.0}), make_node(2, "output.dmx")],
+            [make_link(1, 0, 2, 0)],
+        )
+        self.assertEqual(nodegraph.compile_graph(graph).frame(make_ctx(fixtures=[])), [])
+
+    def test_fixture_dependent_data_is_rejected(self) -> None:
+        graphs = []
+        graphs.append(make_graph(
+            [make_node(1, "input.current_look"), make_node(2, "dmx.select"), make_node(3, "output.dmx")],
+            [make_link(1, 0, 3, 0), make_link(2, 0, 3, 1)],
+        ))
+        graphs.append(make_graph(
+            [
+                make_node(1, "input.current_look"),
+                make_node(2, "input.value", {"value": 1.0}),
+                make_node(3, "math.math", {"op": "add", "clamp": False}),
+                make_node(4, "dmx.select"),
+                make_node(5, "output.dmx"),
+            ],
+            [
+                make_link(1, 0, 3, 0), make_link(2, 0, 3, 1),
+                make_link(3, 0, 5, 0), make_link(4, 0, 5, 1),
+            ],
+        ))
+        graphs.append(make_graph(
+            [make_node(1, "input.fixture"), make_node(2, "dmx.select"), make_node(3, "output.dmx")],
+            [make_link(1, 0, 3, 0), make_link(2, 0, 3, 1)],
+        ))
+        graphs.append(make_graph(
+            [
+                make_node(1, "trigger.random", {"per_fixture": True}),
+                make_node(2, "dmx.select"),
+                make_node(3, "output.dmx"),
+            ],
+            [make_link(1, 0, 3, 0), make_link(2, 0, 3, 1)],
+        ))
+        for graph in graphs:
+            with self.assertRaises(nodegraph.GraphError) as caught:
+                nodegraph.compile_graph(graph)
+            self.assertEqual(
+                str(caught.exception),
+                "DMX Output 'Data' cannot depend on per-fixture nodes "
+                "(Current Look, Fixture...). Use Audio, Value, Math or Trigger nodes.",
+            )
+
+    def test_dmx_links_only_connect_to_dmx(self) -> None:
+        to_light = make_graph(
+            [
+                make_node(1, "dmx.select"),
+                make_node(2, "input.value", {"value": 1.0}),
+                make_node(3, "output.light", {"target": "all"}),
+            ],
+            [make_link(1, 0, 3, 0), make_link(2, 0, 3, 1)],
+        )
+        from_float = make_graph(
+            [make_node(1, "input.value", {"value": 1.0}), make_node(2, "output.dmx")],
+            [make_link(1, 0, 2, 1)],
+        )
+        for graph in (to_light, from_float):
+            with self.assertRaises(nodegraph.GraphError) as caught:
+                nodegraph.compile_graph(graph)
+            self.assertIn("DMX Target", str(caught.exception))
+
+    def test_invalid_expression_names_node_and_field(self) -> None:
+        graph = dmx_graph(channel="x%2=1")
+        with self.assertRaises(nodegraph.GraphError) as caught:
+            nodegraph.compile_graph(graph)
+        message = str(caught.exception)
+        self.assertIn("node 2", message)
+        self.assertIn("field 'channel'", message)
+        self.assertIn("use == to compare", message)
+
+    def test_max_dmx_outputs(self) -> None:
+        nodes = [make_node(i, "output.dmx") for i in range(1, 10)]
+        with self.assertRaises(nodegraph.GraphError) as caught:
+            nodegraph.compile_graph(make_graph(nodes, []))
+        self.assertIn("DMX Output", str(caught.exception))
+
+    def test_set_param_swaps_selection_and_keeps_last_good_value(self) -> None:
+        compiled = nodegraph.compile_graph(dmx_graph(channel="x%2==1"))
+        self.assertEqual(compiled.frame(make_ctx(fixtures=[])), [
+            (channel, 255) for channel in range(1, 512, 2)
+        ])
+        compiled.set_param(2, "channel", "x%2==0")
+        self.assertEqual(compiled.frame(make_ctx(fixtures=[])), [
+            (channel, 255) for channel in range(2, 513, 2)
+        ])
+        with self.assertRaises(nodegraph.GraphError):
+            compiled.set_param(2, "channel", "x%2=1")
+        self.assertEqual(compiled.frame(make_ctx(fixtures=[])), [
+            (channel, 255) for channel in range(2, 513, 2)
+        ])
+
+    def test_later_output_id_wins_and_raw_bytes_follow_fixtures(self) -> None:
+        nodes = [
+            make_node(1, "input.current_look"),
+            make_node(2, "output.light", {"target": "all"}),
+            make_node(3, "input.value", {"value": 0.2}),
+            make_node(4, "input.value", {"value": 0.8}),
+            make_node(5, "dmx.select", {"channel": "1"}),
+            make_node(6, "output.dmx"),
+            make_node(7, "output.dmx"),
+        ]
+        links = [
+            *[make_link(1, slot, 2, slot) for slot in range(5)],
+            make_link(3, 0, 6, 0), make_link(5, 0, 6, 1),
+            make_link(4, 0, 7, 0), make_link(5, 0, 7, 1),
+        ]
+        channels = nodegraph.compile_graph(make_graph(nodes, links)).frame(make_ctx())
+        self.assertEqual(channels.count((1, 204)), 1)
+        self.assertGreater(channels.index((1, 204)), channels.index((1, 128)))
+
+    def test_stateful_node_ticks_once_for_light_and_dmx(self) -> None:
+        nodes = [
+            make_node(1, "trigger.timer"),
+            make_node(2, "output.light", {"target": "all"}),
+            make_node(3, "dmx.select", {"channel": "100"}),
+            make_node(4, "output.dmx"),
+        ]
+        links = [
+            make_link(1, 0, 2, 0),
+            make_link(1, 0, 4, 0),
+            make_link(3, 0, 4, 1),
+        ]
+        compiled = nodegraph.compile_graph(make_graph(nodes, links))
+        compiled.frame(make_ctx(now=0.0))
+        channels = dict(compiled.frame(make_ctx(now=1.1)))
+        self.assertEqual(channels[1], 255)
+        self.assertEqual(channels[100], 255)
+
+    def test_starter_graph_and_nodes_file_still_load(self) -> None:
+        nodegraph.compile_graph(starter_graph())
+        path = Path(__file__).resolve().parent / "nodes.json"
+        if path.exists():
+            nodegraph.compile_graph(nodegraph.load_graph_file(path))
+
+    def test_dmx_graph_is_faster_than_one_millisecond(self) -> None:
+        nodes = [
+            make_node(1, "input.current_look"),
+            make_node(2, "output.light", {"target": "all"}),
+            make_node(3, "input.value", {"value": 0.5}),
+        ]
+        links = [*[make_link(1, slot, 2, slot) for slot in range(5)]]
+        for index in range(4):
+            selector_id = 10 + index * 2
+            output_id = selector_id + 1
+            nodes.append(make_node(selector_id, "dmx.select"))
+            nodes.append(make_node(output_id, "output.dmx"))
+            links.append(make_link(3, 0, output_id, 0))
+            links.append(make_link(selector_id, 0, output_id, 1))
+        graph = make_graph(nodes, links)
+        ctx = make_ctx()
+
+        def measure(compiled):
+            for _ in range(20):
+                compiled.frame(ctx)
+            started = time.perf_counter()
+            for _ in range(200):
+                compiled.frame(ctx)
+            return (time.perf_counter() - started) / 200.0
+
+        baseline = measure(nodegraph.compile_graph(starter_graph()))
+        with_dmx = measure(nodegraph.compile_graph(graph))
+        self.assertLess(with_dmx - baseline, 0.001)
+        print(f"\n[benchmark] 4x512 raw DMX adds {1000 * (with_dmx - baseline):.3f} ms/frame")
+
+
+class DmxRuntimeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self._tmp.name) / "nodes.json"
+        self.state = SimpleNamespace(
+            fixtures=[],
+            bass=0.0,
+            mid=0.0,
+            high=0.0,
+            beat=0.0,
+            presence=1.0,
+            beat_count=0,
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _runtime(self, config=None):
+        return nodegraph.NodeRuntime(
+            self.path,
+            config or {"enable_on_start": True, "max_flash_hz": 3.0},
+        )
+
+    def _look(self, fx, index, phase):
+        return (1.0, 1.0, 1.0, 1.0, 0.0, 0.5, 0.5)
+
+    def _frame(self, runtime, now=1.0):
+        return runtime.frame(now, 0.0, self.state, self._look)
+
+    def test_release_writes_one_zero_then_stops(self) -> None:
+        runtime = self._runtime()
+        runtime.set_graph(dmx_graph(channel="1"))
+        self.assertEqual(self._frame(runtime), [(1, 255)])
+        runtime.set_param(2, "channel", "2")
+        self.assertEqual(self._frame(runtime, 1.1), [(1, 0), (2, 255)])
+        self.assertEqual(self._frame(runtime, 1.2), [(2, 255)])
+
+    def test_graph_swap_releases_old_channels(self) -> None:
+        runtime = self._runtime()
+        runtime.set_graph(dmx_graph(channel="1"))
+        self._frame(runtime)
+        runtime.set_graph(dmx_graph(channel="3"))
+        self.assertEqual(self._frame(runtime, 1.1), [(1, 0), (3, 255)])
+        self.assertEqual(self._frame(runtime, 1.2), [(3, 255)])
+
+    def test_take_raw_release_zeros_once(self) -> None:
+        runtime = self._runtime()
+        runtime.set_graph(dmx_graph(channel="7"))
+        self._frame(runtime)
+        self.assertEqual(runtime.take_raw_release(), [(7, 0)])
+        self.assertEqual(runtime.take_raw_release(), [])
+
+    def test_protected_audio_sync_false_channels_are_never_written(self) -> None:
+        self.state.fixtures = [
+            fixture("fixed", universe=2, start_addr=299, mode="RGB", audio_sync=False),
+        ]
+        runtime = self._runtime()
+        runtime.set_graph(dmx_graph(universe="2", channel="300"))
+        self.assertEqual(self._frame(runtime), [])
+        self.assertEqual(runtime.raw_written, set())
+        runtime.set_param(2, "channel", "304")
+        self.assertEqual(self._frame(runtime, 1.1), [(816, 255)])
+
+    def test_guard_limits_a_fast_square_wave(self) -> None:
+        nodes = [
+            make_node(1, "input.time"),
+            make_node(2, "input.value", {"value": 45.0}),
+            make_node(3, "math.math", {"op": "mul", "clamp": False}),
+            make_node(4, "shape.wave", {"shape": "square"}),
+            make_node(5, "dmx.select", {"channel": "1"}),
+            make_node(6, "output.dmx"),
+        ]
+        links = [
+            make_link(1, 0, 3, 0), make_link(2, 0, 3, 1),
+            make_link(3, 0, 4, 0),
+            make_link(4, 0, 6, 0), make_link(5, 0, 6, 1),
+        ]
+        graph = make_graph(nodes, links)
+        runtime = self._runtime()
+        runtime.set_graph(graph)
+        values = [dict(self._frame(runtime, index / 45.0)).get(1) for index in range(120)]
+        self.assertTrue(runtime.guard.active)
+        self.assertTrue(any(value not in (0, 255) for value in values))
+
+        unguarded = self._runtime({
+            "enable_on_start": True, "max_flash_hz": 3.0, "guard_raw_dmx": False,
+        })
+        unguarded.set_graph(graph)
+        values = [dict(self._frame(unguarded, index / 45.0)).get(1) for index in range(120)]
+        self.assertFalse(unguarded.guard.active)
+        self.assertTrue(set(values) <= {0, 255})
+
+    def test_parity_with_a_fixture_first_channel(self) -> None:
+        start = 37
+        fixture_graph = value_dimmer_graph(0.5)
+        fixture_values = dict(nodegraph.compile_graph(fixture_graph).frame(make_ctx(
+            fixtures=[fixture("parity", start_addr=start)],
+        )))
+        self.state.fixtures = [fixture("parity", start_addr=start)]
+        runtime = self._runtime()
+        runtime.set_graph(dmx_graph(value=0.5, channel=str(start)))
+        raw = dict(self._frame(runtime))
+        self.assertEqual(raw[start], fixture_values[start])
+
+    def test_engine_channel_keys_include_selected_and_written_raw(self) -> None:
+        runtime = self._runtime()
+        runtime.set_graph(dmx_graph(universe="2", channel="300"))
+        self.assertIn(812, runtime.raw_channel_keys())
+        self._frame(runtime)
+        self.assertIn(812, runtime.raw_channel_keys())
+        runtime.set_param(2, "channel", "400")
+        self._frame(runtime, 1.1)
+        self.assertNotIn(812, runtime.raw_channel_keys())
+        self.assertIn(912, runtime.raw_channel_keys())
 
 
 class NodeExampleFileTests(unittest.TestCase):
