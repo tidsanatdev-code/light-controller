@@ -841,6 +841,44 @@ class MidFrameHoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bridge.last_sent.get(2), 60)
 
 
+class ManualOverrideTests(unittest.TestCase):
+    def test_manual_value_replaces_engine_value_in_the_same_frame(self) -> None:
+        frame = [(1, 10), (2, 151)]
+        merged = app.apply_manual_channels(frame, {(1, 2): 33})
+        self.assertEqual(merged, [(1, 10), (2, 33)])
+
+    def test_manual_value_is_appended_when_engine_frame_omits_it(self) -> None:
+        merged = app.apply_manual_channels([(1, 10)], {(1, 2): 33})
+        self.assertEqual(merged, [(1, 10), (2, 33)])
+
+
+class ManualStickinessTests(unittest.IsolatedAsyncioTestCase):
+    class ProbeBridge(app.QlcBridge):
+        def __init__(self) -> None:
+            super().__init__()
+            self.sent: list[str] = []
+
+        async def send_raw(self, message: str) -> bool:
+            self.sent.append(message)
+            return True
+
+    async def test_manual_override_survives_a_moving_engine_channel(self) -> None:
+        bridge = self.ProbeBridge()
+        app.state.manual_channels[(1, 100)] = 24
+        try:
+            for engine_value in (151, 99, 200):
+                frame = app.apply_manual_channels(
+                    [(100, engine_value)],
+                    app.state.manual_channels,
+                )
+                await bridge.set_channels(frame)
+        finally:
+            app.state.manual_channels.pop((1, 100), None)
+            app.state.channels.pop(100, None)
+        self.assertEqual(bridge.sent, ["CH|100|24"])
+        self.assertEqual(bridge.last_sent[100], 24)
+
+
 class SendDeltaTests(unittest.IsolatedAsyncioTestCase):
     class ProbeBridge(app.QlcBridge):
         def __init__(self) -> None:

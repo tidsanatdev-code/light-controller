@@ -1357,7 +1357,9 @@
       border-radius: 2px; background: rgba(125,211,252,0.8);
     }
     .desk-panel .fader-col.is-off .fader-cap { background: #222228; border-color: #36363f; }
-    .desk-panel .fader-input {
+    /* Keep the hit area over the whole track: the base vertical range rule is
+       more specific than a two-class selector and would pin it to 115px. */
+    .desk-panel .fader-col .fader-input {
       position: absolute; inset: 0; width: 100%; min-width: 40px; height: 100%; margin: 0; opacity: 0; z-index: 4;
       cursor: ns-resize; -webkit-appearance: none; appearance: none; writing-mode: vertical-lr; direction: rtl; touch-action: none;
     }
