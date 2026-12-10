@@ -853,8 +853,7 @@
       z-index: 0;
       pointer-events: none;
       opacity: 0;
-      transition: left var(--tab-slide) var(--tab-ease), top var(--tab-slide) var(--tab-ease),
-                  width var(--tab-slide) var(--tab-ease), height var(--tab-slide) var(--tab-ease);
+      transition: left var(--tab-slide) var(--tab-ease), width var(--tab-slide) var(--tab-ease);
     }
     .tabbar.has-indicator .tab-indicator { opacity: 1; }
     .tabbar.has-indicator .tab-indicator.is-hidden { opacity: 0; }
@@ -5589,7 +5588,6 @@
 
     function observeIndicatorTab(btn) {
       if (!tabIndicatorObserver || !btn || tabIndicatorObservedTab === btn) return;
-      if (tabIndicatorObservedTab) tabIndicatorObserver.unobserve(tabIndicatorObservedTab);
       tabIndicatorObserver.observe(btn);
       tabIndicatorObservedTab = btn;
     }
@@ -5604,7 +5602,12 @@
         tabIndicatorEl.classList.add("is-hidden");
         return;
       }
-      if (!animate) tabIndicatorEl.classList.add("is-instant");
+      if (!animate) {
+        tabIndicatorEl.classList.add("is-instant");
+      } else if (tabIndicatorEl.classList.contains("is-instant")) {
+        tabIndicatorEl.classList.remove("is-instant");
+        void tabIndicatorEl.offsetWidth;
+      }
       const parentRect = parent.getBoundingClientRect();
       tabIndicatorEl.style.left = `${btnRect.left - parentRect.left - parent.clientLeft + parent.scrollLeft}px`;
       tabIndicatorEl.style.top = `${btnRect.top - parentRect.top - parent.clientTop + parent.scrollTop}px`;
@@ -5623,6 +5626,8 @@
       tabIndicatorObserver = new ResizeObserver(() => positionTabIndicator(false));
       const chrome = document.querySelector(".chrome");
       if (chrome) tabIndicatorObserver.observe(chrome);
+      // Any chrome item can resize (e.g. compact font-size transitions) and move the tabs.
+      document.querySelectorAll(".chrome > *, .topbar > *, #tabBar .tab").forEach((el) => tabIndicatorObserver.observe(el));
       const active = tabBarEl && tabBarEl.querySelector(".tab.is-active");
       if (active) observeIndicatorTab(active);
     }
