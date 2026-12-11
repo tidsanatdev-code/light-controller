@@ -1226,10 +1226,78 @@
     .envelope-presets { display: block; background: transparent; border: 0; padding: 0; margin-bottom: 8px; }
     .envelope-presets-btns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
     .envelope-presets-btns button { padding: 4px 6px; font-size: 10.5px; text-align: left; }
+
+    /* Spectrum analyzer */
+    .eq-card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 8px 9px; margin-bottom: 10px;
+    }
+    .eq-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .eq-head h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--text); }
+    .eq-peaks {
+      display: flex; align-items: center; gap: 4px; font-size: 10.5px;
+      color: var(--muted); cursor: pointer; user-select: none;
+    }
+    .eq-peaks input { margin: 0; accent-color: var(--sky); }
+    .eq-canvas-wrap { position: relative; width: 100%; height: 220px; min-height: 120px; overflow: hidden; border-radius: 4px; background: #0a1218; }
+    #eqCanvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+    .eq-tip {
+      position: absolute; z-index: 2; pointer-events: none; white-space: nowrap;
+      padding: 2px 5px; border-radius: 4px; border: 1px solid var(--border);
+      background: rgba(9, 9, 11, 0.94); color: var(--text);
+      font: 10px ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
     .ctrl-box { background: var(--panel); border: 1px solid var(--border); border-radius: 5px; padding: 8px 9px; }
     .ctrl-box label { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 4px; gap: 4px; }
     .ctrl-box input[type="range"] { width: 100%; accent-color: var(--sky); }
     .control-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 7px; }
+
+    /* Aim */
+    #tab-aim { display: flex; padding: var(--gap); overflow: hidden; }
+    .aim-panel { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .aim-panel > .section-head { flex: 0 0 auto; padding: 12px 14px 0; }
+    .aim-layout {
+      flex: 1 1 auto; min-height: 0; display: grid;
+      grid-template-columns: minmax(0, 1fr) 280px; gap: 12px;
+      padding: 12px 14px 14px;
+    }
+    .aim-visual { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+    .aim-canvas-wrap {
+      flex: 1 1 auto; min-height: 240px; display: flex; align-items: center; justify-content: center;
+      background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 8px; overflow: hidden;
+    }
+    #aimCanvas { display: block; max-width: 100%; max-height: 100%; touch-action: none; border-radius: 4px; cursor: default; }
+    #aimCanvas.is-aiming { cursor: crosshair; }
+    .aim-controls { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow-y: auto; padding-right: 2px; }
+    .aim-mode {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px;
+      background: #0d0d11; border: 1px solid var(--border); border-radius: 6px; padding: 3px;
+    }
+    .aim-mode button {
+      border: 0; background: transparent; color: var(--muted); padding: 6px 4px;
+      border-radius: 4px; font-size: 11px; cursor: pointer;
+    }
+    .aim-mode button.is-active {
+      background: var(--tab-pill); color: var(--text);
+      box-shadow: inset 0 0 0 1px rgba(14, 165, 233, 0.35);
+    }
+    .aim-cal {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 8px 9px;
+    }
+    .aim-cal summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+    .aim-cal .ctrl-box { margin-top: 6px; }
+    .aim-cal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+    .aim-cal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 6px; }
+    .aim-cal label.check { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); margin-top: 6px; }
+    .aim-cal label.check input { accent-color: var(--sky); }
+
+    @media (max-width: 900px) {
+      .aim-layout { grid-template-columns: 1fr; grid-template-rows: minmax(220px, 1fr) auto; overflow-y: auto; }
+      .aim-controls { overflow: visible; }
+      .eq-canvas-wrap { height: 160px; }
+    }
 
     /* Scenes */
     #tab-scenes { display: flex; padding: var(--gap); overflow: hidden; }
@@ -1767,9 +1835,24 @@
     }
     body.layout-compact .stage-side.is-open { transform: translateX(0); }
     body.layout-compact .fps-popover { top: 4px; right: 4px; bottom: 4px; max-height: none; }
+    body.layout-compact .aim-panel > .section-head { padding: 4px 6px 0; }
+    body.layout-compact .aim-panel > .section-head p { display: none; }
+    body.layout-compact .aim-layout {
+      grid-template-columns: 1fr; grid-template-rows: minmax(140px, 1fr) auto;
+      gap: 4px; padding: 4px; overflow-y: auto;
+    }
+    body.layout-compact .aim-canvas-wrap { min-height: 140px; padding: 4px; }
+    body.layout-compact .aim-visual { gap: 3px; }
+    body.layout-compact .aim-visual .hint { display: none; }
+    body.layout-compact .aim-controls { gap: 4px; overflow: visible; }
+    body.layout-compact .aim-cal { padding: 5px; }
     body.layout-compact .audio-panel > .section-head { padding: 4px 6px 0; }
     body.layout-compact .audio-panel > .section-head p { display: none; }
     body.layout-compact .audio-scroll { display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; padding: 4px; }
+    body.layout-compact .eq-card { flex: 0 0 min(92vw, 560px); align-self: flex-start; margin-bottom: 0; padding: 4px; }
+    body.layout-compact .eq-head { margin-bottom: 3px; }
+    body.layout-compact .eq-head h3 { font-size: 10.5px; }
+    body.layout-compact .eq-canvas-wrap { height: 160px; min-height: 100px; }
     body.layout-compact .meters { display: flex; gap: 4px; margin: 0; flex: 0 0 auto; }
     body.layout-compact .meter-box { min-width: 105px; padding: 5px; }
     body.layout-compact .audio-groups { display: flex; gap: 4px; flex: 0 0 auto; }
@@ -1855,6 +1938,7 @@
 <body>
   <svg id="iconSprite" class="icon-sprite" aria-hidden="true" focusable="false">
     <symbol id="i-stage" viewBox="0 0 24 24"><path d="M3 19h18M5 19V8l7-4 7 4v11M9 19v-6h6v6"/></symbol>
+    <symbol id="i-aim" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></symbol>
     <symbol id="i-audio" viewBox="0 0 24 24"><path d="M4 14v4M8 10v8M12 5v13M16 9v9M20 12v6"/></symbol>
     <symbol id="i-scenes" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
     <symbol id="i-desk" viewBox="0 0 24 24"><path d="M6 4v16M12 4v16M18 4v16"/><path d="M3 8h6M9 16h6M15 7h6"/></symbol>
@@ -1923,6 +2007,9 @@
         <span id="tabIndicator" class="tab-indicator" aria-hidden="true"></span>
         <button id="tabBtn-stage" class="tab is-active" role="tab" aria-selected="true" aria-controls="stageCard" tabindex="0" data-tab="stage" onclick="activateTab('stage')">
           <svg class="icon" aria-hidden="true"><use href="#i-stage"></use></svg><span>Stage</span>
+        </button>
+        <button id="tabBtn-aim" class="tab" role="tab" aria-selected="false" aria-controls="tab-aim" tabindex="-1" data-tab="aim" onclick="activateTab('aim')">
+          <svg class="icon" aria-hidden="true"><use href="#i-aim"></use></svg><span>Aim</span>
         </button>
         <button id="tabBtn-audio" class="tab" role="tab" aria-selected="false" aria-controls="tab-audio" tabindex="-1" data-tab="audio" onclick="activateTab('audio')">
           <svg class="icon" aria-hidden="true"><use href="#i-audio"></use></svg><span>Audio</span>
@@ -2081,6 +2168,69 @@
         </div>
       </section>
 
+      <section id="tab-aim" class="tab-panel aim-panel" role="tabpanel" aria-labelledby="tabBtn-aim" data-tab-panel="aim" hidden>
+        <section class="panel aim-panel" aria-label="Aim controls">
+          <div class="section-head">
+            <div>
+              <h2>Aim</h2>
+              <p class="muted">Point every moving head at a spot on the stage.</p>
+            </div>
+          </div>
+
+          <div class="aim-layout">
+            <div class="aim-visual">
+              <div id="aimCanvasWrap" class="aim-canvas-wrap">
+                <canvas id="aimCanvas" aria-label="Stage plan view for Aim mode"></canvas>
+              </div>
+              <p class="hint">Click to aim every moving head. Follow mode tracks your cursor.</p>
+            </div>
+
+            <aside class="aim-controls" aria-label="Aim settings">
+              <div class="aim-mode" role="group" aria-label="Aim mode">
+                <button type="button" data-aim-mode="off" class="is-active" aria-pressed="true" onclick="setAimMode('off')">Off</button>
+                <button type="button" data-aim-mode="click" aria-pressed="false" onclick="setAimMode('click')">Click</button>
+                <button type="button" data-aim-mode="follow" aria-pressed="false" onclick="setAimMode('follow')">Follow</button>
+              </div>
+
+              <div class="ctrl-box">
+                <label for="aimGlide"><span>Glide</span><span id="aimGlideValue" class="mono">0.25 s</span></label>
+                <input id="aimGlide" type="range" min="0.05" max="1" step="0.05" value="0.25" oninput="aimSyncConfigLabels()" onchange="pushAimConfig()" />
+              </div>
+              <div class="ctrl-box">
+                <label for="aimMaxSpeed"><span>Max speed</span><span id="aimMaxSpeedValue" class="mono">300°/s</span></label>
+                <input id="aimMaxSpeed" type="range" min="30" max="720" step="10" value="300" oninput="aimSyncConfigLabels()" onchange="pushAimConfig()" />
+              </div>
+              <button type="button" onclick="releaseAimNow()" title="Turn Aim off and blend back to the engine">Release now</button>
+
+              <details class="aim-cal">
+                <summary>Calibrate</summary>
+                <div class="ctrl-box">
+                  <label for="aimCalFixture"><span>Moving head</span></label>
+                  <select id="aimCalFixture" onchange="aimRenderCalibration()"></select>
+                </div>
+                <div class="aim-cal-grid">
+                  <div class="ctrl-box">
+                    <label for="aimPanCenter"><span>Pan centre</span></label>
+                    <input id="aimPanCenter" type="number" min="0" max="255" step="1" value="128" onchange="aimCalChanged()" />
+                  </div>
+                  <div class="ctrl-box">
+                    <label for="aimTiltDown"><span>Tilt down</span></label>
+                    <input id="aimTiltDown" type="number" min="0" max="255" step="1" value="230" onchange="aimCalChanged()" />
+                  </div>
+                </div>
+                <label class="check"><input id="aimInvertPan" type="checkbox" onchange="aimCalChanged()" /> Invert pan</label>
+                <label class="check"><input id="aimInvertTilt" type="checkbox" onchange="aimCalChanged()" /> Invert tilt</label>
+                <div class="aim-cal-actions">
+                  <button type="button" onclick="aimTestPoint('down')">Point straight down</button>
+                  <button type="button" onclick="aimTestPoint('centre')">Point at stage centre</button>
+                </div>
+                <p class="hint">Defaults are a starting guess. Test with a real head.</p>
+              </details>
+            </aside>
+          </div>
+        </section>
+      </section>
+
       <section id="tab-audio" class="tab-panel" role="tabpanel" aria-labelledby="tabBtn-audio" data-tab-panel="audio" hidden>
         <section class="panel audio-panel">
           <div class="section-head">
@@ -2091,6 +2241,16 @@
           </div>
 
           <div class="audio-scroll">
+            <div class="eq-card">
+              <div class="eq-head">
+                <h3>Spectrum</h3>
+                <label class="eq-peaks"><input id="eqPeaks" type="checkbox" onchange="eqTogglePeaks(this.checked)" /> Peaks</label>
+              </div>
+              <div id="eqCanvasWrap" class="eq-canvas-wrap">
+                <canvas id="eqCanvas" aria-label="Live audio spectrum"></canvas>
+                <div id="eqTip" class="eq-tip" hidden></div>
+              </div>
+            </div>
             <div class="meters">
               <div class="meter-box">
                 <div class="meter-label"><span>Bass</span><span id="valBass" class="mono">0%</span></div>
@@ -2640,7 +2800,7 @@
     const IS_POPOUT_MODE = new URLSearchParams(window.location.search).get("popout") === "stage";
     const PAGE_FADERS_MODE = new URLSearchParams(window.location.search).get("page") === "faders";
     const DOCK_FORCED = new URLSearchParams(window.location.search).get("dock") === "1";
-    const TAB_ORDER = ["stage", "audio", "scenes", "node", "desk", "settings"];
+    const TAB_ORDER = ["stage", "aim", "audio", "scenes", "node", "desk", "settings"];
     const MODE_LOCKED = IS_POPOUT_MODE || PAGE_FADERS_MODE;
     let activeTab = IS_POPOUT_MODE ? "stage" : (PAGE_FADERS_MODE ? "desk" : "stage");
     let scenesDirty = true;
@@ -2861,7 +3021,16 @@
       fixtures: [],
       functions: [],
       functions_version: 0,
-      channels: {}
+      channels: {},
+      aim: { mode: "off", u: 0.5, v: 0.5 },
+      aim_cfg: null,
+      bands: {
+        bass_hz: [25, 150],
+        mid_hz: [150, 2000],
+        high_hz: [2000, 12000]
+      },
+      spectrum: null,
+      spectrum_cfg: { bins: 96, min_hz: 20, max_hz: 20000, floor_db: -90 }
     };
 
     const ENVELOPE_PRESETS = {
@@ -3088,6 +3257,7 @@
       const banner = document.getElementById("offlineBanner");
       if (banner) banner.hidden = connected;
       document.body.classList.toggle("is-offline", !connected);
+      eqHandleConnection(connected);
       updateTelemetryRateUi();
       refreshSettingsDetails();
     }
@@ -3157,6 +3327,9 @@
           const wasAudioEnabled = !!state.audio_enabled;
           state = { ...state, ...msg };
           nodeUiOnSnapshot(msg.nodes, msg);
+          if (msg.aim) aimApplySnapshot(msg.aim);
+          if (msg.aim_cfg) aimApplyConfig(msg.aim_cfg);
+          eqOnSnapshot();
           if (typeof msg.audio_paused_by_blackout === "boolean") {
             setAudioPauseHint(msg.audio_paused_by_blackout);
           }
@@ -3180,6 +3353,7 @@
           renderPresetSelector();
           renderTrussStrip();
           renderFixtureStrip();
+          aimRenderCalibration();
           if (state.fixtures.length > 0) {
             const sel = state.fixtures.find(f => f.id === selectedFixtureId) || state.fixtures[0];
             syncTesterFromFixture(sel);
@@ -3262,6 +3436,7 @@
             scenesDirty = true;
             if (activeTab === "scenes") renderScenes();
           }
+          eqOnTelemetry(msg);
         }
       };
     }
@@ -3380,6 +3555,8 @@
       if (document.hidden) releaseAllFaderHolds();
       else scheduleTelemetryApply();
       updateStageLoop();
+      updateAimLoop();
+      eqUpdateSubscription();
     });
     window.addEventListener("blur", releaseAllFaderHolds);
 
@@ -5691,12 +5868,24 @@
       } else {
         stopStageLoop();
       }
+      if (next === "aim") {
+        aimTabActivated();
+      } else {
+        aimTabHidden();
+      }
       if (next === "audio") {
         updateMeter("Bass", latestMeters.Bass);
         updateMeter("Mid", latestMeters.Mid);
         updateMeter("High", latestMeters.High);
         updateMeter("Beat", latestMeters.Beat);
+        // The canvas is 1x1 while the tab is hidden; measure it now so the
+        // first paint is already the real size.
+        eqResize();
+        eqRequestDraw();
+      } else {
+        eqStopLoop();
       }
+      eqUpdateSubscription();
       if (next === "scenes") {
         scenesDirty = false;
         renderScenes();
@@ -5762,15 +5951,18 @@
       const el = event.target;
       const typing = el && (el.closest && el.closest("input, select, textarea, [contenteditable='true']"));
       if (event.key === "Escape") {
+        if (activeTab === "aim") setAimMode("off");
         closeFpsPopover();
         closeInspector();
         return;
       }
       if (typing || event.ctrlKey || event.altKey || event.metaKey) return;
+      // Keep the historical 1..6 shortcuts; Aim is reached by click/arrows.
+      const shortcutOrder = TAB_ORDER.filter((tab) => tab !== "aim");
       const idx = Number(event.key) - 1;
-      if (idx >= 0 && idx < TAB_ORDER.length && !MODE_LOCKED) {
+      if (idx >= 0 && idx < shortcutOrder.length && !MODE_LOCKED) {
         event.preventDefault();
-        activateTab(TAB_ORDER[idx]);
+        activateTab(shortcutOrder[idx]);
       }
     });
 
@@ -5810,6 +6002,1166 @@
       if (telemetry) telemetry.textContent = uiStatus.telemetryText;
       if (audio) audio.textContent = uiStatus.audioText || "Audio loopback: waiting for telemetry";
       if (version) version.textContent = `v${state.config_version || 1}`;
+    }
+
+    // ---- Aim tab ----
+    const AIM_CONFIG_DEFAULTS = {
+      stage_width_m: 8.0,
+      stage_depth_m: 6.0,
+      truss_height_m: 4.5,
+      glide_sec: 0.25,
+      max_speed_deg_s: 300,
+      release_sec: 1.0,
+      follow_hold: true
+    };
+    const AIM_CAL_DEFAULTS = {
+      pan_center_byte: 128,
+      pan_total_deg: 540,
+      tilt_down_byte: 230,
+      tilt_total_deg: 270,
+      invert_pan: false,
+      invert_tilt: false,
+      plan_u: null,
+      plan_v: null
+    };
+    const AIM_SEND_INTERVAL_MS = 1000 / 30;
+
+    const aimUi = {
+      cfg: { ...AIM_CONFIG_DEFAULTS },
+      mode: "off",
+      u: 0.5,
+      v: 0.5,
+      canvas: null,
+      ctx: null,
+      wrap: null,
+      dpr: 1,
+      w: 0,
+      h: 0,
+      raf: 0,
+      lastSendAt: 0,
+      sendTimer: null,
+      pending: false,
+      lastSentKey: "",
+      draws: 0,
+      pointerDown: false,
+      ripples: [],
+      trail: [],
+      calFixtureId: null,
+      resizeObserver: null,
+      reducedMotion: { matches: false }
+    };
+
+    function aimClamp(value, low, high) {
+      return Math.max(low, Math.min(high, value));
+    }
+
+    function aimNumber(value, fallback) {
+      const n = Number(value);
+      return Number.isFinite(n) ? n : fallback;
+    }
+
+    function aimCalFor(fixture) {
+      const raw = fixture && fixture.aim && typeof fixture.aim === "object" ? fixture.aim : {};
+      return {
+        pan_center_byte: aimClamp(aimNumber(raw.pan_center_byte, AIM_CAL_DEFAULTS.pan_center_byte), 0, 255),
+        pan_total_deg: aimClamp(aimNumber(raw.pan_total_deg, AIM_CAL_DEFAULTS.pan_total_deg), 1, 3600),
+        tilt_down_byte: aimClamp(aimNumber(raw.tilt_down_byte, AIM_CAL_DEFAULTS.tilt_down_byte), 0, 255),
+        tilt_total_deg: aimClamp(aimNumber(raw.tilt_total_deg, AIM_CAL_DEFAULTS.tilt_total_deg), 1, 3600),
+        invert_pan: raw.invert_pan === true,
+        invert_tilt: raw.invert_tilt === true,
+        plan_u: raw.plan_u === null || raw.plan_u === undefined ? null : aimClamp(aimNumber(raw.plan_u, 0.5), 0, 1),
+        plan_v: raw.plan_v === null || raw.plan_v === undefined ? null : aimClamp(aimNumber(raw.plan_v, 0.5), 0, 1)
+      };
+    }
+
+    function aimPlanFor(fixture) {
+      const cal = aimCalFor(fixture);
+      const u = cal.plan_u === null ? aimClamp(aimNumber(fixture.x, 0.5), 0, 1) : cal.plan_u;
+      if (cal.plan_v !== null) return { u, v: cal.plan_v };
+      const truss = (state.trusses || []).find((item) => item.id === fixture.truss_id);
+      const trussY = truss ? aimClamp(aimNumber(truss.y, 0.12), 0, 0.62) : null;
+      return { u, v: trussY === null ? 0.15 : 0.10 + 0.40 * (trussY / 0.62) };
+    }
+
+    function aimTrussPlanV(truss) {
+      return 0.10 + 0.40 * (aimClamp(aimNumber(truss.y, 0.12), 0, 0.62) / 0.62);
+    }
+
+    function aimSelectedFixture() {
+      return (state.fixtures || []).find((fx) => fx.id === aimUi.calFixtureId) || null;
+    }
+
+    function aimApplyConfig(raw) {
+      const source = raw && typeof raw === "object" ? raw : {};
+      aimUi.cfg = {
+        stage_width_m: aimClamp(aimNumber(source.stage_width_m, AIM_CONFIG_DEFAULTS.stage_width_m), 0.5, 100),
+        stage_depth_m: aimClamp(aimNumber(source.stage_depth_m, AIM_CONFIG_DEFAULTS.stage_depth_m), 0.5, 100),
+        truss_height_m: aimClamp(aimNumber(source.truss_height_m, AIM_CONFIG_DEFAULTS.truss_height_m), 0.5, 30),
+        glide_sec: aimClamp(aimNumber(source.glide_sec, AIM_CONFIG_DEFAULTS.glide_sec), 0.05, 1.0),
+        max_speed_deg_s: aimClamp(aimNumber(source.max_speed_deg_s, AIM_CONFIG_DEFAULTS.max_speed_deg_s), 30, 720),
+        release_sec: aimClamp(aimNumber(source.release_sec, AIM_CONFIG_DEFAULTS.release_sec), 0, 10),
+        follow_hold: source.follow_hold !== false
+      };
+      const glide = document.getElementById("aimGlide");
+      const speed = document.getElementById("aimMaxSpeed");
+      if (glide) glide.value = String(aimUi.cfg.glide_sec);
+      if (speed) speed.value = String(aimUi.cfg.max_speed_deg_s);
+      aimSyncConfigLabels();
+      aimResize();
+    }
+
+    function aimSyncConfigLabels() {
+      const glideEl = document.getElementById("aimGlide");
+      const speedEl = document.getElementById("aimMaxSpeed");
+      if (glideEl) {
+        aimUi.cfg.glide_sec = aimClamp(aimNumber(glideEl.value, 0.25), 0.05, 1.0);
+      }
+      if (speedEl) {
+        aimUi.cfg.max_speed_deg_s = aimClamp(aimNumber(speedEl.value, 300), 30, 720);
+      }
+      const glideLabel = document.getElementById("aimGlideValue");
+      const speedLabel = document.getElementById("aimMaxSpeedValue");
+      if (glideLabel) glideLabel.textContent = `${aimUi.cfg.glide_sec.toFixed(2)} s`;
+      if (speedLabel) speedLabel.textContent = `${Math.round(aimUi.cfg.max_speed_deg_s)}°/s`;
+    }
+
+    function pushAimConfig() {
+      aimSyncConfigLabels();
+      sendMsg({
+        type: "update_audio_config",
+        aim: {
+          glide_sec: aimUi.cfg.glide_sec,
+          max_speed_deg_s: aimUi.cfg.max_speed_deg_s
+        }
+      });
+    }
+
+    function aimApplySnapshot(snapshot) {
+      if (!snapshot || typeof snapshot !== "object") return;
+      aimUi.mode = ["off", "click", "follow"].includes(snapshot.mode) ? snapshot.mode : "off";
+      const u = aimNumber(snapshot.u, aimUi.u);
+      const v = aimNumber(snapshot.v, aimUi.v);
+      aimUi.u = aimClamp(u, 0, 1);
+      aimUi.v = aimClamp(v, 0, 1);
+      aimSyncModeButtons();
+      aimUpdateCursor();
+    }
+
+    function aimSyncModeButtons() {
+      document.querySelectorAll("[data-aim-mode]").forEach((btn) => {
+        const on = btn.dataset.aimMode === aimUi.mode;
+        btn.classList.toggle("is-active", on);
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    }
+
+    function aimUpdateCursor() {
+      if (aimUi.canvas) aimUi.canvas.classList.toggle("is-aiming", aimUi.mode !== "off");
+    }
+
+    function aimSendNow() {
+      if (aimUi.sendTimer) {
+        clearTimeout(aimUi.sendTimer);
+        aimUi.sendTimer = null;
+      }
+      aimUi.pending = false;
+      aimUi.lastSendAt = performance.now();
+      const message = {
+        type: "set_aim",
+        mode: aimUi.mode,
+        u: Number(aimUi.u.toFixed(5)),
+        v: Number(aimUi.v.toFixed(5))
+      };
+      const key = `${message.mode}:${message.u}:${message.v}`;
+      // A click fires pointerdown and pointerup with the same target; sending
+      // the identical frame twice would break the 30 Hz coalescing contract.
+      if (key === aimUi.lastSentKey) return;
+      if (sendMsg(message)) aimUi.lastSentKey = key;
+    }
+
+    function aimQueueSend(force = false) {
+      const now = performance.now();
+      if (force) {
+        aimSendNow();
+        return;
+      }
+      const wait = AIM_SEND_INTERVAL_MS - (now - aimUi.lastSendAt);
+      if (wait <= 0) {
+        aimSendNow();
+        return;
+      }
+      aimUi.pending = true;
+      if (!aimUi.sendTimer) {
+        aimUi.sendTimer = setTimeout(() => {
+          aimUi.sendTimer = null;
+          aimSendNow();
+        }, wait);
+      }
+    }
+
+    function setAimMode(mode) {
+      if (!["off", "click", "follow"].includes(mode)) return;
+      aimUi.mode = mode;
+      aimSyncModeButtons();
+      aimUpdateCursor();
+      if (mode === "off") {
+        aimUi.trail = [];
+        aimUi.ripples = [];
+      } else {
+        aimStartLoop();
+      }
+      aimQueueSend(true);
+    }
+
+    function releaseAimNow() {
+      setAimMode("off");
+    }
+
+    function aimSetTarget(u, v, ripple) {
+      aimUi.u = aimClamp(u, 0, 1);
+      aimUi.v = aimClamp(v, 0, 1);
+      if (aimUi.mode === "follow") {
+        aimUi.trail.push({ u: aimUi.u, v: aimUi.v, t: performance.now() });
+        if (aimUi.trail.length > 96) aimUi.trail.shift();
+      }
+      if (ripple && aimUi.mode !== "off" && !aimUi.reducedMotion.matches) {
+        aimUi.ripples.push({ u: aimUi.u, v: aimUi.v, start: performance.now() });
+      }
+      if (aimUi.mode !== "off") aimQueueSend();
+    }
+
+    function aimTargetFromEvent(event, ripple) {
+      const rect = aimUi.canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      aimSetTarget(
+        (event.clientX - rect.left) / rect.width,
+        (event.clientY - rect.top) / rect.height,
+        ripple
+      );
+    }
+
+    function aimTabActivated() {
+      aimInit();
+      aimRenderCalibration();
+      aimResize();
+      aimStartLoop();
+    }
+
+    function aimTabHidden() {
+      if (aimUi.pending) aimQueueSend(true);
+      aimStopLoop();
+    }
+
+    function updateAimLoop() {
+      if (activeTab === "aim" && !document.hidden) aimStartLoop();
+      else aimStopLoop();
+    }
+
+    function aimStartLoop() {
+      if (!aimUi.canvas || aimUi.raf) return;
+      aimUi.raf = requestAnimationFrame(aimDraw);
+    }
+
+    function aimStopLoop() {
+      if (aimUi.raf) cancelAnimationFrame(aimUi.raf);
+      aimUi.raf = 0;
+    }
+
+    function aimResize() {
+      if (!aimUi.canvas || !aimUi.wrap) return;
+      const rect = aimUi.wrap.getBoundingClientRect();
+      const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      const availW = Math.max(40, rect.width - 16);
+      const availH = Math.max(40, rect.height - 16);
+      const ratio = aimUi.cfg.stage_width_m / aimUi.cfg.stage_depth_m;
+      let w = availW;
+      let h = w / ratio;
+      if (h > availH) {
+        h = availH;
+        w = h * ratio;
+      }
+      aimUi.w = w;
+      aimUi.h = h;
+      aimUi.dpr = dpr;
+      aimUi.canvas.style.width = `${w}px`;
+      aimUi.canvas.style.height = `${h}px`;
+      aimUi.canvas.width = Math.max(1, Math.round(w * dpr));
+      aimUi.canvas.height = Math.max(1, Math.round(h * dpr));
+    }
+
+    function aimRgba(r, g, b, a) {
+      return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${a})`;
+    }
+
+    function aimActualPoint(fixture) {
+      const cal = aimCalFor(fixture);
+      const telemetry = getFixtureTelemetry(fixture);
+      const head = aimPlanFor(fixture);
+      const panSign = cal.invert_pan ? -1 : 1;
+      const tiltSign = cal.invert_tilt ? -1 : 1;
+      const panDeg = (telemetry.pan - cal.pan_center_byte) * (cal.pan_total_deg / 255) * panSign;
+      const tiltFromDown = (cal.tilt_down_byte - telemetry.tilt) * (cal.tilt_total_deg / 255) * tiltSign;
+      const tiltClamped = aimClamp(tiltFromDown, 0, 89.5);
+      const ground = aimUi.cfg.truss_height_m * Math.tan((tiltClamped * Math.PI) / 180);
+      const panRad = (panDeg * Math.PI) / 180;
+      const hx = (head.u - 0.5) * aimUi.cfg.stage_width_m;
+      const hz = head.v * aimUi.cfg.stage_depth_m;
+      return {
+        u: (hx + Math.sin(panRad) * ground) / aimUi.cfg.stage_width_m + 0.5,
+        v: (hz + Math.cos(panRad) * ground) / aimUi.cfg.stage_depth_m
+      };
+    }
+
+    function aimPointPx(u, v) {
+      return { x: u * aimUi.w, y: v * aimUi.h };
+    }
+
+    function aimDraw(now) {
+      aimUi.raf = 0;
+      if (activeTab !== "aim" || document.hidden || !aimUi.ctx || !aimUi.w || !aimUi.h) return;
+      aimUi.raf = requestAnimationFrame(aimDraw);
+      aimUi.draws += 1;
+      window.__aimDraws = aimUi.draws;
+
+      const ctx = aimUi.ctx;
+      const W = aimUi.w;
+      const H = aimUi.h;
+      ctx.setTransform(aimUi.dpr, 0, 0, aimUi.dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+
+      const floor = ctx.createLinearGradient(0, 0, 0, H);
+      floor.addColorStop(0, "#0b1014");
+      floor.addColorStop(1, "#0e151a");
+      ctx.fillStyle = floor;
+      ctx.fillRect(0, 0, W, H);
+
+      // 1 m grid, faint.
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.07)";
+      ctx.lineWidth = 1;
+      const columns = Math.max(1, Math.round(aimUi.cfg.stage_width_m));
+      const rows = Math.max(1, Math.round(aimUi.cfg.stage_depth_m));
+      for (let i = 1; i < columns; i += 1) {
+        const x = (i / columns) * W;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, H);
+        ctx.stroke();
+      }
+      for (let i = 1; i < rows; i += 1) {
+        const y = (i / rows) * H;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(W, y);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = "rgba(125, 211, 252, 0.22)";
+      ctx.strokeRect(0.5, 0.5, W - 1, H - 1);
+
+      ctx.fillStyle = "rgba(161, 161, 170, 0.62)";
+      ctx.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("BACK", W / 2, 12);
+      ctx.fillText("AUDIENCE", W / 2, H - 5);
+
+      // Truss rows at their plan-view depth.
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.28)";
+      for (const truss of state.trusses || []) {
+        const y = aimTrussPlanV(truss) * H;
+        ctx.beginPath();
+        ctx.moveTo(W * 0.04, y);
+        ctx.lineTo(W * 0.96, y);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      const targetPx = aimPointPx(aimUi.u, aimUi.v);
+      const movers = (state.fixtures || []).filter((fx) => fx.mode === "MOVING");
+      const heads = movers.map((fx) => ({ fx, head: aimPlanFor(fx) }));
+
+      // Beams from every moving head to the shared target.
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      for (const { fx, head } of heads) {
+        const telemetry = getFixtureTelemetry(fx);
+        const from = aimPointPx(head.u, head.v);
+        const color = telemetry.intensity > 0.02
+          ? aimRgba(telemetry.r, telemetry.g, telemetry.b, 0.22 + 0.55 * telemetry.intensity)
+          : "rgba(148, 163, 184, 0.16)";
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1 + 2.5 * telemetry.intensity;
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(targetPx.x, targetPx.y);
+        ctx.stroke();
+        if (telemetry.intensity > 0.25) {
+          ctx.strokeStyle = aimRgba(telemetry.r, telemetry.g, telemetry.b, 0.10);
+          ctx.lineWidth = 6;
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+
+      // Where each head is actually pointing (forward kinematics).
+      for (const { fx } of heads) {
+        const actual = aimActualPoint(fx);
+        if (actual.u < -0.05 || actual.u > 1.05 || actual.v < -0.05 || actual.v > 1.05) continue;
+        const dot = aimPointPx(actual.u, actual.v);
+        const telemetry = getFixtureTelemetry(fx);
+        ctx.fillStyle = telemetry.intensity > 0.02
+          ? aimRgba(telemetry.r, telemetry.g, telemetry.b, 0.85)
+          : "rgba(161, 161, 170, 0.45)";
+        ctx.beginPath();
+        ctx.arc(dot.x, dot.y, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Follow trail (about 400 ms).
+      if (aimUi.mode === "follow" && aimUi.trail.length > 1 && !aimUi.reducedMotion.matches) {
+        const cutoff = now - 400;
+        aimUi.trail = aimUi.trail.filter((point) => point.t >= cutoff);
+        ctx.lineWidth = 2;
+        for (let i = 1; i < aimUi.trail.length; i += 1) {
+          const a = aimUi.trail[i - 1];
+          const b = aimUi.trail[i];
+          const age = aimClamp(1 - (now - b.t) / 400, 0, 1);
+          const p1 = aimPointPx(a.u, a.v);
+          const p2 = aimPointPx(b.u, b.v);
+          ctx.strokeStyle = `rgba(125, 211, 252, ${0.35 * age})`;
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.stroke();
+        }
+      } else if (aimUi.mode !== "follow") {
+        aimUi.trail = [];
+      }
+
+      // Heads with short labels.
+      const selectedId = aimUi.calFixtureId;
+      for (const { fx, head } of heads) {
+        const point = aimPointPx(head.u, head.v);
+        const selected = fx.id === selectedId;
+        ctx.fillStyle = "#14141a";
+        ctx.strokeStyle = selected ? "#7dd3fc" : "rgba(148, 163, 184, 0.55)";
+        ctx.lineWidth = selected ? 2 : 1;
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = selected ? "#7dd3fc" : "rgba(212, 212, 216, 0.75)";
+        ctx.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.textAlign = "left";
+        const label = String(fx.label || fx.id || "head");
+        ctx.fillText(label.length > 14 ? `${label.slice(0, 13)}…` : label, point.x + 8, point.y + 3);
+      }
+
+      // Target marker, pulse and click ripple.
+      if (aimUi.mode !== "off") {
+        const pulse = aimUi.reducedMotion.matches ? 0 : Math.sin(now / 280) * 1.5;
+        ctx.strokeStyle = "rgba(125, 211, 252, 0.92)";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(targetPx.x, targetPx.y, 9 + pulse, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(targetPx.x - 14, targetPx.y);
+        ctx.lineTo(targetPx.x - 5, targetPx.y);
+        ctx.moveTo(targetPx.x + 5, targetPx.y);
+        ctx.lineTo(targetPx.x + 14, targetPx.y);
+        ctx.moveTo(targetPx.x, targetPx.y - 14);
+        ctx.lineTo(targetPx.x, targetPx.y - 5);
+        ctx.moveTo(targetPx.x, targetPx.y + 5);
+        ctx.lineTo(targetPx.x, targetPx.y + 14);
+        ctx.stroke();
+        ctx.fillStyle = "rgba(125, 211, 252, 0.18)";
+        ctx.beginPath();
+        ctx.arc(targetPx.x, targetPx.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (!aimUi.reducedMotion.matches) {
+        aimUi.ripples = aimUi.ripples.filter((ripple) => now - ripple.start < 400);
+        for (const ripple of aimUi.ripples) {
+          const age = aimClamp((now - ripple.start) / 400, 0, 1);
+          const point = aimPointPx(ripple.u, ripple.v);
+          ctx.strokeStyle = `rgba(125, 211, 252, ${0.55 * (1 - age)})`;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(point.x, point.y, 7 + age * 28, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else {
+        aimUi.ripples = [];
+      }
+    }
+
+    function aimRenderCalibration() {
+      const select = document.getElementById("aimCalFixture");
+      if (!select) return;
+      const movers = (state.fixtures || []).filter((fx) => fx.mode === "MOVING");
+      if (!movers.some((fx) => fx.id === aimUi.calFixtureId)) {
+        aimUi.calFixtureId = movers.length ? movers[0].id : null;
+      }
+      select.innerHTML = "";
+      for (const fx of movers) {
+        const option = document.createElement("option");
+        option.value = fx.id;
+        option.textContent = fx.label || fx.id;
+        select.appendChild(option);
+      }
+      select.value = aimUi.calFixtureId || "";
+      select.disabled = movers.length === 0;
+      aimFillCalibrationInputs();
+    }
+
+    function aimFillCalibrationInputs() {
+      const fixture = aimSelectedFixture();
+      const cal = fixture ? aimCalFor(fixture) : AIM_CAL_DEFAULTS;
+      const fields = [
+        ["aimPanCenter", cal.pan_center_byte],
+        ["aimTiltDown", cal.tilt_down_byte]
+      ];
+      for (const [id, value] of fields) {
+        const input = document.getElementById(id);
+        if (input) {
+          // A snapshot can land while the user is typing; never clobber the
+          // focused field with the previous round-trip value.
+          if (document.activeElement !== input) input.value = String(Math.round(value));
+          input.disabled = !fixture;
+        }
+      }
+      const invertPan = document.getElementById("aimInvertPan");
+      const invertTilt = document.getElementById("aimInvertTilt");
+      if (invertPan) {
+        if (document.activeElement !== invertPan) invertPan.checked = cal.invert_pan;
+        invertPan.disabled = !fixture;
+      }
+      if (invertTilt) {
+        if (document.activeElement !== invertTilt) invertTilt.checked = cal.invert_tilt;
+        invertTilt.disabled = !fixture;
+      }
+    }
+
+    function aimCalChanged() {
+      const fixture = aimSelectedFixture();
+      if (!fixture) return;
+      const panCenter = document.getElementById("aimPanCenter");
+      const tiltDown = document.getElementById("aimTiltDown");
+      const invertPan = document.getElementById("aimInvertPan");
+      const invertTilt = document.getElementById("aimInvertTilt");
+      fixture.aim = {
+        ...(fixture.aim && typeof fixture.aim === "object" ? fixture.aim : {}),
+        pan_center_byte: Math.round(aimClamp(aimNumber(panCenter && panCenter.value, 128), 0, 255)),
+        tilt_down_byte: Math.round(aimClamp(aimNumber(tiltDown && tiltDown.value, 230), 0, 255)),
+        invert_pan: !!(invertPan && invertPan.checked),
+        invert_tilt: !!(invertTilt && invertTilt.checked)
+      };
+      aimFillCalibrationInputs();
+      pushAudioConfig();
+    }
+
+    function aimTestPoint(where) {
+      const fixture = aimSelectedFixture();
+      if (!fixture) return;
+      const head = aimPlanFor(fixture);
+      const target = where === "down" ? { u: head.u, v: head.v } : { u: 0.5, v: 0.5 };
+      aimUi.u = target.u;
+      aimUi.v = target.v;
+      if (aimUi.mode === "off") {
+        setAimMode("click");
+      } else {
+        if (!aimUi.reducedMotion.matches) {
+          aimUi.ripples.push({ u: target.u, v: target.v, start: performance.now() });
+        }
+        aimQueueSend(true);
+      }
+    }
+
+    function aimInit() {
+      if (aimUi.canvas) return;
+      aimUi.canvas = document.getElementById("aimCanvas");
+      aimUi.wrap = document.getElementById("aimCanvasWrap");
+      if (!aimUi.canvas || !aimUi.wrap) return;
+      aimUi.ctx = aimUi.canvas.getContext("2d");
+      if (window.matchMedia) {
+        aimUi.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+      }
+
+      const canvas = aimUi.canvas;
+      canvas.addEventListener("pointerdown", (event) => {
+        if (aimUi.mode === "off") return;
+        event.preventDefault();
+        aimUi.pointerDown = true;
+        try { canvas.setPointerCapture(event.pointerId); } catch (err) {}
+        aimTargetFromEvent(event, true);
+      });
+      canvas.addEventListener("pointermove", (event) => {
+        if (aimUi.mode === "follow" || (aimUi.mode === "click" && aimUi.pointerDown)) {
+          event.preventDefault();
+          aimTargetFromEvent(event, false);
+        }
+      });
+      canvas.addEventListener("pointerup", (event) => {
+        if (!aimUi.pointerDown) return;
+        aimUi.pointerDown = false;
+        aimTargetFromEvent(event, false);
+        aimQueueSend(true);
+      });
+      canvas.addEventListener("pointercancel", () => {
+        aimUi.pointerDown = false;
+        aimQueueSend(true);
+      });
+      canvas.addEventListener("pointerleave", () => {
+        if (aimUi.pending) aimQueueSend(true);
+      });
+
+      if (typeof ResizeObserver === "function") {
+        aimUi.resizeObserver = new ResizeObserver(() => aimResize());
+        aimUi.resizeObserver.observe(aimUi.wrap);
+      }
+
+      if (state.aim_cfg) aimApplyConfig(state.aim_cfg);
+      else aimApplyConfig(aimUi.cfg);
+      if (state.aim) aimApplySnapshot(state.aim);
+      aimSyncModeButtons();
+      aimUpdateCursor();
+      aimRenderCalibration();
+      aimResize();
+    }
+
+    // ---- Audio spectrum ----
+    const EQ_MIN_BINS = 32;
+    const EQ_MAX_BINS = 160;
+    const EQ_TICK_HZ = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000];
+
+    const eqUi = {
+      canvas: null,
+      ctx: null,
+      wrap: null,
+      tip: null,
+      dpr: 1,
+      w: 0,
+      h: 0,
+      raf: 0,
+      draws: 0,
+      subscribed: false,
+      hasData: false,
+      data: null,
+      audioWasEnabled: null,
+      smooth: [],
+      display: [],
+      peaks: [],
+      peakHold: [],
+      lastFrame: 0,
+      lastDataAt: 0,
+      pointerDown: false,
+      hoverU: null,
+      peaksOn: false,
+      resizeObserver: null,
+      reducedMotion: { matches: false }
+    };
+
+    function eqNum(value, fallback) {
+      const n = Number(value);
+      return Number.isFinite(n) ? n : fallback;
+    }
+
+    function eqClamp(value, low, high) {
+      return Math.max(low, Math.min(high, value));
+    }
+
+    function eqCfg() {
+      const source = state.spectrum_cfg || {};
+      return {
+        bins: Math.round(eqClamp(eqNum(source.bins, 96), EQ_MIN_BINS, EQ_MAX_BINS)),
+        minHz: eqClamp(eqNum(source.min_hz, 20), 1, 1000),
+        maxHz: eqClamp(eqNum(source.max_hz, 20000), 100, 40000),
+        floorDb: eqClamp(eqNum(source.floor_db, -90), -120, -20)
+      };
+    }
+
+    function eqBands() {
+      const source = state.bands || {};
+      const fallback = { bass_hz: [25, 150], mid_hz: [150, 2000], high_hz: [2000, 12000] };
+      const range = (raw, fb) => {
+        if (!Array.isArray(raw) || raw.length < 2) return fb.slice();
+        return [
+          eqClamp(eqNum(raw[0], fb[0]), 1, 40000),
+          eqClamp(eqNum(raw[1], fb[1]), 1, 40000)
+        ];
+      };
+      return [
+        { name: "Bass", hz: range(source.bass_hz, fallback.bass_hz), rgb: "244,63,94", level: () => latestMeters.Bass },
+        { name: "Mid", hz: range(source.mid_hz, fallback.mid_hz), rgb: "16,185,129", level: () => latestMeters.Mid },
+        { name: "High", hz: range(source.high_hz, fallback.high_hz), rgb: "14,165,233", level: () => latestMeters.High }
+      ];
+    }
+
+    function eqFreqToX(freq, cfg, plotW) {
+      const hz = eqClamp(freq, cfg.minHz, cfg.maxHz);
+      return Math.log(hz / cfg.minHz) / Math.log(cfg.maxHz / cfg.minHz) * plotW;
+    }
+
+    function eqFormatHz(hz) {
+      if (hz >= 1000) {
+        const k = hz / 1000;
+        return k >= 10 ? `${Math.round(k)} kHz` : `${k.toFixed(1)} kHz`;
+      }
+      return `${Math.round(hz)} Hz`;
+    }
+
+    function eqTickLabel(hz) {
+      if (hz >= 1000) return `${hz / 1000}k`;
+      return `${hz}`;
+    }
+
+    function eqLayout() {
+      const cfg = eqCfg();
+      const padRight = eqUi.w < 380 ? 24 : 30;
+      const strip = eqUi.h < 150 ? 14 : 18;
+      return {
+        cfg,
+        padRight,
+        strip,
+        plotW: Math.max(10, eqUi.w - padRight),
+        plotH: Math.max(10, eqUi.h - strip)
+      };
+    }
+
+    function eqWanted() {
+      return activeTab === "audio" && !document.hidden && liveConnected;
+    }
+
+    function eqUpdateSubscription() {
+      const wanted = eqWanted();
+      if (wanted === eqUi.subscribed) {
+        if (wanted) eqRequestDraw();
+        else if (activeTab !== "audio" || document.hidden) eqStopLoop();
+        return;
+      }
+      if (!sendMsg({ type: "set_spectrum", enabled: wanted })) return;
+      eqUi.subscribed = wanted;
+      if (wanted) {
+        eqUi.lastFrame = 0;
+        eqRequestDraw();
+      } else {
+        eqStopLoop();
+      }
+    }
+
+    function eqHandleConnection(connected) {
+      if (connected) {
+        eqUpdateSubscription();
+        return;
+      }
+      eqUi.subscribed = false;
+      eqClearData();
+      eqUi.lastFrame = 0;
+      eqStopLoop();
+      eqRequestDraw();
+    }
+
+    function eqResize() {
+      if (!eqUi.canvas || !eqUi.wrap) return;
+      const rect = eqUi.wrap.getBoundingClientRect();
+      const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      const w = Math.max(1, rect.width);
+      const h = Math.max(1, rect.height);
+      if (Math.abs(w - eqUi.w) < 0.5 && Math.abs(h - eqUi.h) < 0.5 && dpr === eqUi.dpr) {
+        eqRequestDraw();
+        return;
+      }
+      eqUi.w = w;
+      eqUi.h = h;
+      eqUi.dpr = dpr;
+      eqUi.canvas.width = Math.max(1, Math.round(w * dpr));
+      eqUi.canvas.height = Math.max(1, Math.round(h * dpr));
+      eqUi.lastFrame = 0;
+      eqRequestDraw();
+    }
+
+    function eqRequestDraw() {
+      if (activeTab !== "audio" || document.hidden || !eqUi.ctx || eqUi.raf) return;
+      eqUi.raf = requestAnimationFrame(eqDraw);
+    }
+
+    function eqStopLoop() {
+      if (eqUi.raf) cancelAnimationFrame(eqUi.raf);
+      eqUi.raf = 0;
+      eqUi.lastFrame = 0;
+    }
+
+    function eqLive() {
+      return activeTab === "audio" && !document.hidden
+        && !!state.audio_enabled && eqUi.hasData && !!eqUi.data && eqUi.data.length > 0;
+    }
+
+    function eqAdvance(now) {
+      const data = eqUi.data || [];
+      const n = data.length;
+      if (eqUi.smooth.length !== n) {
+        eqUi.smooth = new Array(n).fill(0);
+        eqUi.display = new Array(n).fill(0);
+        eqUi.peaks = new Array(n).fill(0);
+        eqUi.peakHold = new Array(n).fill(0);
+      }
+      const dt = eqUi.lastFrame
+        ? eqClamp((now - eqUi.lastFrame) / 1000, 0.001, 0.1)
+        : 1 / 60;
+      eqUi.lastFrame = now;
+      const attackTau = 0.035;
+      const releaseTau = eqUi.reducedMotion.matches ? 0.35 : 0.18;
+      let peaksMoving = false;
+      for (let i = 0; i < n; i += 1) {
+        const target = eqClamp(eqNum(data[i], 0) / 255, 0, 1);
+        const current = eqUi.smooth[i] || 0;
+        const tau = target > current ? attackTau : releaseTau;
+        const k = 1 - Math.exp(-dt / tau);
+        const next = current + (target - current) * k;
+        eqUi.smooth[i] = next;
+
+        const peak = eqUi.peaks[i] || 0;
+        if (next >= peak) {
+          eqUi.peaks[i] = next;
+          eqUi.peakHold[i] = now + 600;
+        } else if (eqUi.reducedMotion.matches) {
+          eqUi.peaks[i] = next;
+        } else if (now > (eqUi.peakHold[i] || 0)) {
+          const fallen = Math.max(next, peak - dt * 0.28);
+          eqUi.peaks[i] = fallen;
+          if (fallen > next + 0.002) peaksMoving = true;
+        } else {
+          peaksMoving = true;
+        }
+      }
+      for (let i = 0; i < n; i += 1) {
+        const a = eqUi.smooth[Math.max(0, i - 1)];
+        const b = eqUi.smooth[i];
+        const c = eqUi.smooth[Math.min(n - 1, i + 1)];
+        eqUi.display[i] = (a + 2 * b + c) / 4;
+      }
+      return peaksMoving;
+    }
+
+    function eqSettled() {
+      const data = eqUi.data || [];
+      if (!data.length || data.length !== eqUi.smooth.length) return false;
+      for (let i = 0; i < data.length; i += 1) {
+        const target = eqClamp(eqNum(data[i], 0) / 255, 0, 1);
+        if (Math.abs((eqUi.smooth[i] || 0) - target) > 0.002) return false;
+      }
+      return true;
+    }
+
+    function eqPath(ctx, points, closeToBottom, plotH) {
+      if (!points.length) return;
+      ctx.beginPath();
+      if (closeToBottom) {
+        ctx.moveTo(0, plotH);
+        ctx.lineTo(points[0].x, points[0].y);
+      } else {
+        ctx.moveTo(points[0].x, points[0].y);
+      }
+      for (let i = 1; i < points.length - 1; i += 1) {
+        const mx = (points[i].x + points[i + 1].x) / 2;
+        const my = (points[i].y + points[i + 1].y) / 2;
+        ctx.quadraticCurveTo(points[i].x, points[i].y, mx, my);
+      }
+      ctx.lineTo(points[points.length - 1].x, points[points.length - 1].y);
+      if (closeToBottom) {
+        ctx.lineTo(points[points.length - 1].x, plotH);
+        ctx.closePath();
+      }
+    }
+
+    function eqRender(now, live) {
+      const ctx = eqUi.ctx;
+      if (!ctx || !eqUi.w || !eqUi.h) return;
+      const { cfg, plotW, plotH, strip, padRight } = eqLayout();
+      ctx.setTransform(eqUi.dpr, 0, 0, eqUi.dpr, 0, 0);
+      ctx.clearRect(0, 0, eqUi.w, eqUi.h);
+
+      const panel = ctx.createLinearGradient(0, 0, 0, eqUi.h);
+      panel.addColorStop(0, "#0d1a21");
+      panel.addColorStop(1, "#0a1218");
+      ctx.fillStyle = panel;
+      ctx.fillRect(0, 0, eqUi.w, eqUi.h);
+
+      // Live band tint along the top, tied to the meters' colours.
+      for (const band of eqBands()) {
+        const x0 = eqFreqToX(band.hz[0], cfg, plotW);
+        const x1 = eqFreqToX(band.hz[1], cfg, plotW);
+        const width = Math.max(1, x1 - x0);
+        const alpha = 0.06 + 0.10 * eqClamp(band.level() || 0, 0, 1);
+        ctx.fillStyle = `rgba(${band.rgb},${alpha})`;
+        ctx.fillRect(x0, 0, width, 11);
+        if (width >= 30 && plotW >= 320) {
+          ctx.fillStyle = "rgba(226, 232, 240, 0.5)";
+          ctx.font = "8px ui-monospace, SFMono-Regular, Menlo, monospace";
+          ctx.textAlign = "center";
+          ctx.fillText(band.name.toUpperCase(), x0 + width / 2, 8);
+        }
+      }
+
+      // Faint dB grid and right-hand labels.
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.09)";
+      ctx.lineWidth = 1;
+      const dbStep = 15;
+      const firstDb = Math.ceil(cfg.floorDb / dbStep) * dbStep;
+      for (let db = firstDb; db <= 0; db += dbStep) {
+        const norm = (db - cfg.floorDb) / (0 - cfg.floorDb);
+        const y = plotH * (1 - norm);
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(plotW, y);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "rgba(161, 161, 170, 0.55)";
+      ctx.font = "9px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "left";
+      for (let db = firstDb; db <= 0; db += dbStep) {
+        const norm = (db - cfg.floorDb) / (0 - cfg.floorDb);
+        const y = plotH * (1 - norm);
+        ctx.fillText(db === 0 ? "0" : `${db}`, plotW + 4, Math.max(9, y + 3));
+      }
+
+      // Log-frequency grid and labels.
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.07)";
+      for (const hz of EQ_TICK_HZ) {
+        if (hz < cfg.minHz || hz > cfg.maxHz) continue;
+        const x = eqFreqToX(hz, cfg, plotW);
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, plotH);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "rgba(6, 12, 16, 0.9)";
+      ctx.fillRect(0, plotH, eqUi.w, strip);
+      ctx.fillStyle = "rgba(161, 161, 170, 0.68)";
+      ctx.textAlign = "center";
+      let lastLabelX = -100;
+      for (const hz of EQ_TICK_HZ) {
+        if (hz < cfg.minHz || hz > cfg.maxHz) continue;
+        const x = eqFreqToX(hz, cfg, plotW);
+        if (x - lastLabelX < 18) continue;
+        ctx.fillText(eqTickLabel(hz), eqClamp(x, 9, plotW - 9), plotH + strip - 5);
+        lastLabelX = x;
+      }
+      ctx.strokeStyle = "rgba(125, 211, 252, 0.16)";
+      ctx.beginPath();
+      ctx.moveTo(plotW + 0.5, 0);
+      ctx.lineTo(plotW + 0.5, eqUi.h);
+      ctx.stroke();
+
+      if (!live || !eqUi.display.length) {
+        ctx.fillStyle = "rgba(161, 161, 170, 0.78)";
+        ctx.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.textAlign = "center";
+        const message = state.audio_enabled
+          ? "Waiting for audio…"
+          : "Audio is off. Turn it on in the top bar.";
+        ctx.fillText(message, plotW / 2, plotH / 2 + 3);
+        return;
+      }
+
+      const n = eqUi.display.length;
+      const points = [];
+      for (let i = 0; i < n; i += 1) {
+        points.push({
+          x: (i / Math.max(1, n - 1)) * plotW,
+          y: plotH - eqClamp(eqUi.display[i], 0, 1) * plotH
+        });
+      }
+
+      // Filled mountain with a thin bright outline.
+      eqPath(ctx, points, true, plotH);
+      const fill = ctx.createLinearGradient(0, 0, 0, plotH);
+      fill.addColorStop(0, "rgba(148, 176, 196, 0.34)");
+      fill.addColorStop(1, "rgba(148, 176, 196, 0.06)");
+      ctx.fillStyle = fill;
+      ctx.fill();
+      eqPath(ctx, points, false, plotH);
+      ctx.strokeStyle = "rgba(205, 222, 232, 0.9)";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Optional falling peak-hold line, off by default.
+      if (eqUi.peaksOn && eqUi.peaks.length === n) {
+        const peakPoints = [];
+        for (let i = 0; i < n; i += 1) {
+          peakPoints.push({
+            x: (i / Math.max(1, n - 1)) * plotW,
+            y: plotH - eqClamp(eqUi.peaks[i], 0, 1) * plotH
+          });
+        }
+        eqPath(ctx, peakPoints, false, plotH);
+        ctx.strokeStyle = "rgba(205, 222, 232, 0.38)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
+      // Hover read-out line; the tooltip HTML follows the pointer.
+      if (eqUi.hoverU !== null) {
+        const x = eqUi.hoverU * plotW;
+        ctx.strokeStyle = "rgba(205, 222, 232, 0.34)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, plotH);
+        ctx.stroke();
+      }
+    }
+
+    function eqDraw(now) {
+      eqUi.raf = 0;
+      if (activeTab !== "audio" || document.hidden || !eqUi.ctx || !eqUi.w) return;
+      const live = eqLive();
+      let peaksMoving = false;
+      if (live) peaksMoving = eqAdvance(now);
+      eqRender(now, live && eqUi.display.length > 0);
+      eqUi.draws += 1;
+      window.__eqDraws = eqUi.draws;
+      if (!live) return;
+      const settled = now - eqUi.lastDataAt > 300 && eqSettled() && !peaksMoving;
+      if (!settled) eqUi.raf = requestAnimationFrame(eqDraw);
+    }
+
+    function eqUpdateTip(x, y) {
+      if (!eqUi.tip) return;
+      if (eqUi.hoverU === null) {
+        eqUi.tip.hidden = true;
+        return;
+      }
+      const { cfg, plotW } = eqLayout();
+      const freq = cfg.minHz * Math.pow(cfg.maxHz / cfg.minHz, eqUi.hoverU);
+      const values = eqUi.display.length ? eqUi.display : eqUi.smooth;
+      let value = 0;
+      if (values.length) {
+        const pos = eqUi.hoverU * Math.max(0, values.length - 1);
+        const low = Math.floor(pos);
+        const high = Math.min(values.length - 1, low + 1);
+        const mix = pos - low;
+        value = (values[low] || 0) * (1 - mix) + (values[high] || 0) * mix;
+      }
+      const db = cfg.floorDb * (1 - eqClamp(value, 0, 1));
+      eqUi.tip.textContent = `${eqFormatHz(freq)}  ${Math.round(db)} dB`;
+      eqUi.tip.hidden = false;
+      const tipW = eqUi.tip.offsetWidth;
+      const tipH = eqUi.tip.offsetHeight;
+      eqUi.tip.style.left = `${eqClamp(x + 10, 4, Math.max(4, plotW - tipW))}px`;
+      eqUi.tip.style.top = `${eqClamp(y - tipH - 6, 4, Math.max(4, eqUi.h - tipH - 4))}px`;
+    }
+
+    function eqHoverFromEvent(event) {
+      const rect = eqUi.canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const x = eqClamp(event.clientX - rect.left, 0, rect.width);
+      const y = eqClamp(event.clientY - rect.top, 0, rect.height);
+      const { plotW } = eqLayout();
+      eqUi.hoverU = eqClamp(x / Math.max(1, plotW), 0, 1);
+      eqUpdateTip(x, y);
+      eqRequestDraw();
+    }
+
+    function eqTogglePeaks(checked) {
+      eqUi.peaksOn = !!checked;
+      try { localStorage.setItem("lc.eqPeaks", eqUi.peaksOn ? "1" : "0"); } catch (err) {}
+      if (eqUi.peaksOn) {
+        eqUi.peaks = new Array(eqUi.smooth.length).fill(0);
+        eqUi.peakHold = new Array(eqUi.smooth.length).fill(0);
+      }
+      eqRequestDraw();
+    }
+
+    function eqClearData() {
+      eqUi.hasData = false;
+      eqUi.data = null;
+      eqUi.smooth = [];
+      eqUi.display = [];
+      eqUi.peaks = [];
+      eqUi.peakHold = [];
+    }
+
+    function eqOnTelemetry(msg) {
+      if (Array.isArray(msg.spectrum) && msg.spectrum.length) {
+        state.spectrum = msg.spectrum;
+        eqUi.data = msg.spectrum.map((value) => eqClamp(eqNum(value, 0), 0, 255));
+        eqUi.hasData = true;
+        eqUi.lastDataAt = performance.now();
+        if (activeTab === "audio" && !document.hidden && state.audio_enabled) eqRequestDraw();
+      }
+      if (typeof msg.audio_enabled === "boolean") {
+        const enabled = !!msg.audio_enabled;
+        if (enabled !== eqUi.audioWasEnabled) {
+          eqUi.audioWasEnabled = enabled;
+          if (!enabled) eqClearData();
+          eqRequestDraw();
+        }
+      }
+    }
+
+    function eqOnSnapshot() {
+      if (!state.audio_enabled) eqClearData();
+      eqResize();
+      eqRequestDraw();
+      eqUpdateSubscription();
+    }
+
+    function eqInit() {
+      if (eqUi.canvas) return;
+      eqUi.canvas = document.getElementById("eqCanvas");
+      eqUi.wrap = document.getElementById("eqCanvasWrap");
+      eqUi.tip = document.getElementById("eqTip");
+      if (!eqUi.canvas || !eqUi.wrap) return;
+      eqUi.ctx = eqUi.canvas.getContext("2d");
+      if (window.matchMedia) {
+        eqUi.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+      }
+      try { eqUi.peaksOn = localStorage.getItem("lc.eqPeaks") === "1"; } catch (err) {}
+      const peaksBox = document.getElementById("eqPeaks");
+      if (peaksBox) peaksBox.checked = eqUi.peaksOn;
+
+      const canvas = eqUi.canvas;
+      canvas.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        eqUi.pointerDown = true;
+        try { canvas.setPointerCapture(event.pointerId); } catch (err) {}
+        eqHoverFromEvent(event);
+      });
+      canvas.addEventListener("pointermove", (event) => {
+        if (event.pointerType === "touch" && !eqUi.pointerDown) return;
+        event.preventDefault();
+        eqHoverFromEvent(event);
+      });
+      canvas.addEventListener("pointerup", (event) => {
+        if (!eqUi.pointerDown) return;
+        eqUi.pointerDown = false;
+        if (event.pointerType === "touch") {
+          eqUi.hoverU = null;
+          eqUpdateTip(0, 0);
+          eqRequestDraw();
+          return;
+        }
+        eqHoverFromEvent(event);
+      });
+      canvas.addEventListener("pointercancel", () => {
+        eqUi.pointerDown = false;
+      });
+      canvas.addEventListener("pointerleave", () => {
+        if (eqUi.pointerDown) return;
+        eqUi.hoverU = null;
+        eqUpdateTip(0, 0);
+        eqRequestDraw();
+      });
+
+      if (typeof ResizeObserver === "function") {
+        eqUi.resizeObserver = new ResizeObserver(() => eqResize());
+        eqUi.resizeObserver.observe(eqUi.wrap);
+      }
+      eqResize();
     }
 
     // NODE-UI-START
@@ -8237,6 +9589,7 @@
     buildPreviewControls();
     if (!PAGE_FADERS_MODE) initStageCanvas();
     updateCompactLayout();
+    eqInit();
     initTabs();
     perfSetup();
     onTesterModeChange();

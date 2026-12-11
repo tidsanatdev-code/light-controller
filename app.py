@@ -21,7 +21,9 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
+import aim
 import nodegraph
+import spectrum
 
 # Compatibility shim for `soundcard` on NumPy 2.x
 _orig_fromstring = np.fromstring
@@ -141,6 +143,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "mid_hz": [150, 2000],
             "high_hz": [2000, 12000],
         },
+        "spectrum": {
+            "bins": 96,
+            "tilt_db_per_oct": 3.0,
+            "floor_db": -90.0,
+        },
     },
     "lighting": {
         "audio_enabled": True,
@@ -164,6 +171,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
         {"id": "truss_2", "label": "Front Truss", "y": 0.29},
     ],
     "nodes": {"enable_on_start": False, "max_flash_hz": 3.0, "guard_raw_dmx": True},
+    "aim": {
+        "stage_width_m": 8.0,
+        "stage_depth_m": 6.0,
+        "truss_height_m": 4.5,
+        "glide_sec": 0.25,
+        "max_speed_deg_s": 300,
+        "release_sec": 1.0,
+        "follow_hold": True,
+    },
     "fixtures": [
         {
             "id": "fx_1",
@@ -268,7 +284,7 @@ def normalize_fixtures(raw_fixtures: list[Any], trusses: list[dict[str, Any]] | 
             continue
         x = max(0.06, min(0.94, finite_float(item.get("x", default_x), default_x)))
         y = max(0.08, min(0.66, finite_float(item.get("y", default_y), default_y)))
-        normalized.append({
+        fixture = {
             "id": str(item.get("id") or f"fx_{idx + 1}"),
             "label": str(item.get("label") or f"Light {idx + 1}"),
             "universe": universe,
@@ -278,7 +294,10 @@ def normalize_fixtures(raw_fixtures: list[Any], trusses: list[dict[str, Any]] | 
             "x": x,
             "y": y,
             "audio_sync": bool(item.get("audio_sync", True)),
-        })
+        }
+        if isinstance(item.get("aim"), dict):
+            fixture["aim"] = aim.normalize_calibration(item["aim"])
+        normalized.append(fixture)
     return normalized
 
 
@@ -854,7 +873,16 @@ class RigState:
         # is generated first and these values are layered on top each tick.
         self.manual_channels: dict[tuple[int, int], int] = {}
 
+        # Spectrum subscription and the latest immutable bins. The audio
+        # thread replaces the tuple in one assignment; nothing mutates it.
+        self.spectrum_wanted: bool = False
+        self.spectrum_bins: tuple[int, ...] = ()
+
         self.apply_config_dict(self.config, initial=True)
+
+        # Aim is runtime-only: a server restart always starts Off.
+        self.aim = aim.AimState()
+        self.aim_layer = aim.AimLayer()
 
         self.presets: dict[str, dict[str, Any]] = load_presets_from_disk(self.trusses, self.fixtures)
         self.active_preset: str = next(iter(self.presets.keys()))
@@ -940,6 +968,9 @@ class RigState:
         audio = cfg["audio"]
         lighting = cfg["lighting"]
 
+        self.aim_config: dict[str, Any] = aim.normalize_config(cfg.get("aim"))
+        self.config["aim"] = copy.deepcopy(self.aim_config)
+
         self.sample_rate: int = int(finite_float(audio.get("sample_rate", 48000), 48000))
         self.block_size: int = int(finite_float(audio.get("block_size", 1024), 1024))
         self.noise_gate: float = finite_float(audio.get("noise_gate", 0.004), 0.004)
@@ -949,6 +980,10 @@ class RigState:
         self.bass_hz: tuple[float, float] = normalize_band(bands.get("bass_hz"), (25.0, 150.0))
         self.mid_hz: tuple[float, float] = normalize_band(bands.get("mid_hz"), (150.0, 2000.0))
         self.high_hz: tuple[float, float] = normalize_band(bands.get("high_hz"), (2000.0, 12000.0))
+
+        self.spectrum_config: dict[str, Any] = spectrum.normalize_config(audio.get("spectrum"))
+        self.config["audio"]["spectrum"] = copy.deepcopy(self.spectrum_config)
+        self.spectrum_bins = tuple([0] * self.spectrum_config["bins"])
 
         audio_enabled = bool(lighting.get("audio_enabled", True))
         self.audio_mode: str = str(lighting.get("audio_mode", "full"))
@@ -1044,6 +1079,7 @@ class RigState:
         self.config["lighting"]["beam_spread"] = int(self.beam_spread)
         self.config["trusses"] = copy.deepcopy(self.trusses)
         self.config["fixtures"] = copy.deepcopy(self.fixtures)
+        self.config["aim"] = copy.deepcopy(self.aim_config)
         if not write_to_disk:
             return
         CONFIG_FILE.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
@@ -1735,6 +1771,8 @@ def get_merged_channels(now: float | None = None) -> dict[int, int]:
 class ConnectionManager:
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
+        # Per-connection EQ subscription; state.spectrum_wanted mirrors it.
+        self.spectrum_clients: set[WebSocket] = set()
         self.closers: set[asyncio.Task[None]] = set()
         self.perf_last = 0.0
         self.perf_frames = 0
@@ -1747,6 +1785,15 @@ class ConnectionManager:
 
     def disconnect(self, ws: WebSocket) -> None:
         self.clients.discard(ws)
+        self.spectrum_clients.discard(ws)
+        state.spectrum_wanted = bool(self.spectrum_clients)
+
+    def set_spectrum(self, ws: WebSocket, enabled: bool) -> None:
+        if enabled:
+            self.spectrum_clients.add(ws)
+        else:
+            self.spectrum_clients.discard(ws)
+        state.spectrum_wanted = bool(self.spectrum_clients)
 
     async def broadcast(self, payload: dict[str, Any]) -> None:
         if not self.clients:
@@ -1781,6 +1828,8 @@ class ConnectionManager:
         for client, result in zip(clients, results):
             if isinstance(result, BaseException):
                 self.clients.discard(client)
+                self.spectrum_clients.discard(client)
+                state.spectrum_wanted = bool(self.spectrum_clients)
                 # Close off the critical path; awaiting could stall again.
                 task = asyncio.create_task(self.close_quietly(client))
                 self.closers.add(task)
@@ -1883,6 +1932,11 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
             freqs = np.fft.rfftfreq(block_size, d=1.0 / active_rate)
             cached_version = -1
             bass_mask = mid_mask = high_mask = None
+            # Longer rolling window for the EQ analyzer; the 1024-sample band
+            # analysis above is deliberately left untouched. Reset it when the
+            # capture rate changes so old samples never cross rates.
+            spectrum_ring = np.zeros(spectrum.WINDOW_SAMPLES, dtype=np.float64)
+            spectrum_pos = 0
 
             try:
                 with loopback.recorder(samplerate=active_rate, channels=2, blocksize=block_size * 2) as mic:
@@ -1909,6 +1963,39 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
 
                         mono = np.mean(data, axis=1)
                         rms = float(np.sqrt(np.mean(mono ** 2)))
+
+                        chunk = mono[-spectrum_ring.size:]
+                        n_new = chunk.size
+                        end = spectrum_pos + n_new
+                        if end <= spectrum_ring.size:
+                            spectrum_ring[spectrum_pos:end] = chunk
+                        else:
+                            first = spectrum_ring.size - spectrum_pos
+                            spectrum_ring[spectrum_pos:] = chunk[:first]
+                            spectrum_ring[: end - spectrum_ring.size] = chunk[first:]
+                        spectrum_pos = end % spectrum_ring.size
+
+                        if state.spectrum_wanted:
+                            if rms < state.noise_gate:
+                                bins = (0,) * int(state.spectrum_config["bins"])
+                            else:
+                                ordered = np.concatenate(
+                                    (spectrum_ring[spectrum_pos:], spectrum_ring[:spectrum_pos])
+                                )
+                                bins = tuple(
+                                    spectrum.compute_spectrum_bins(
+                                        ordered,
+                                        active_rate,
+                                        n_bins=int(state.spectrum_config["bins"]),
+                                        floor_db=float(state.spectrum_config["floor_db"]),
+                                        tilt_db_per_oct=float(
+                                            state.spectrum_config["tilt_db_per_oct"]
+                                        ),
+                                    )
+                                )
+                            # One atomic replacement with an immutable tuple.
+                            state.spectrum_bins = bins
+
                         decay = max(0.50, min(0.995, state.decay))
                         beat_decay = max(0.50, min(0.995, state.beat_decay))
                         attack = max(0.05, min(1.0, state.attack_rate))
@@ -1940,11 +2027,11 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
                             last_sound_time = now
                             presence = min(1.0, presence + 0.08)
 
-                            spectrum = np.abs(np.fft.rfft(mono * window))
+                            block_spectrum = np.abs(np.fft.rfft(mono * window))
 
-                            raw_bass = float(np.mean(spectrum[bass_mask]))
-                            raw_mid = float(np.mean(spectrum[mid_mask]))
-                            raw_high = float(np.mean(spectrum[high_mask]))
+                            raw_bass = float(np.mean(block_spectrum[bass_mask]))
+                            raw_mid = float(np.mean(block_spectrum[mid_mask]))
+                            raw_high = float(np.mean(block_spectrum[high_mask]))
 
                             peak_bass = max(raw_bass, peak_bass * 0.992)
                             peak_mid = max(raw_mid, peak_mid * 0.992)
@@ -2160,17 +2247,31 @@ async def dmx_loop() -> None:
     """Streams DMX frames (~45 Hz) against an absolute deadline."""
     start_time = time.monotonic()
     next_frame = start_time
+    last_aim_at = start_time
 
     while True:
         next_frame += DMX_FRAME_SEC
         qlc.note_audio_state()
         now = time.monotonic()
         phase = (now - start_time) * state.mh_sweep_speed
+        aim_dt = max(0.0, min(0.25, now - last_aim_at))
+        last_aim_at = now
 
         # One frame at a time: building, merging and sending under the frame
         # lock means a blackout cannot be overtaken by an in-flight frame.
         async with qlc.frame_lock:
+            # Engine first, then Aim pan/tilt, then manual overrides. Blackout
+            # turns audio off and clears the Aim layer; it always wins.
             updates = build_engine_updates(now, phase)
+            updates = state.aim_layer.apply(
+                updates,
+                state.aim,
+                state.fixtures,
+                state.trusses,
+                state.aim_config,
+                aim_dt,
+                blackout=state.audio_paused_by_blackout,
+            )
             apply_manual_channels(updates, state.manual_channels)
             held = qlc.held_channels()
             if held:
@@ -2196,6 +2297,7 @@ async def telemetry_loop() -> None:
     # The snapshot carries the initial list; telemetry only resends it after a
     # change, which keeps the 30 Hz payload small and avoids re-serializing it.
     last_functions_version = state.functions_version
+    last_spectrum: tuple[int, ...] | None = None
 
     while True:
         next_push += interval
@@ -2207,6 +2309,10 @@ async def telemetry_loop() -> None:
         if VERBOSE >= 1:
             phase0_stats.note_telemetry(now, active_channels)
         functions_version = state.functions_version
+        spectrum_bins = state.spectrum_bins
+        spectrum_active = state.spectrum_wanted and state.audio_enabled
+        if not spectrum_active:
+            last_spectrum = None
         payload = {
             "type": "telemetry",
             "qlc_connected": state.qlc_connected,
@@ -2232,6 +2338,9 @@ async def telemetry_loop() -> None:
         if functions_version != last_functions_version:
             payload["functions"] = state.functions
             last_functions_version = functions_version
+        if spectrum_active and spectrum_bins and spectrum_bins != last_spectrum:
+            payload["spectrum"] = list(spectrum_bins)
+            last_spectrum = spectrum_bins
         await ui_hub.broadcast(payload)
         delay = next_push - time.monotonic()
         if delay > 0:
@@ -2258,11 +2367,19 @@ def get_full_snapshot() -> dict[str, Any]:
         "max_brightness": state.max_brightness,
         "kick_boost": state.kick_boost,
         "beam_spread": state.beam_spread,
+        "bands": {
+            "bass_hz": list(state.bass_hz),
+            "mid_hz": list(state.mid_hz),
+            "high_hz": list(state.high_hz),
+        },
+        "spectrum_cfg": spectrum.public_config(state.spectrum_config),
         "noise_gate": state.noise_gate,
         "audio_device": state.audio_device_name,
         "audio_error": state.audio_error,
         "trusses": state.trusses,
         "fixtures": state.fixtures,
+        "aim": state.aim.snapshot(),
+        "aim_cfg": state.aim_config,
         "presets": list(state.presets.keys()),
         "active_preset": state.active_preset,
         "functions": state.functions,
@@ -2576,6 +2693,15 @@ async def dashboard_ws(ws: WebSocket):
                 for ch, val in pairs:
                     state.set_manual_channel(ch, val)
 
+            elif mtype == "set_aim":
+                # Validation lives in AimState: bad input is ignored, never fatal.
+                state.aim.set(msg.get("mode"), msg.get("u"), msg.get("v"))
+
+            elif mtype == "set_spectrum":
+                enabled = msg.get("enabled")
+                if isinstance(enabled, bool):
+                    ui_hub.set_spectrum(ws, enabled)
+
             elif mtype == "set_node_graph":
                 try:
                     state.nodes.set_graph(msg.get("graph"))
@@ -2749,6 +2875,11 @@ async def dashboard_ws(ws: WebSocket):
                     state.trusses = normalize_trusses(msg["trusses"])
                 if "fixtures" in msg:
                     state.replace_fixtures(normalize_fixtures(msg["fixtures"], state.trusses))
+                if isinstance(msg.get("aim"), dict):
+                    merged = dict(state.aim_config)
+                    merged.update(msg["aim"])
+                    state.aim_config = aim.normalize_config(merged)
+                    state.config["aim"] = copy.deepcopy(state.aim_config)
                 await ui_hub.broadcast(get_full_snapshot())
 
             elif mtype == "save_preset":
