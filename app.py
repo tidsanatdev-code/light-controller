@@ -248,11 +248,20 @@ def normalize_trusses(raw_trusses: list[Any] | None) -> list[dict[str, Any]]:
             continue
         default_y = round(min(0.62, 0.12 + idx * 0.15), 3)
         y = finite_float(item.get("y", default_y), default_y)
-        normalized.append({
+        truss = {
             "id": str(item.get("id") or f"truss_{idx + 1}"),
             "label": str(item.get("label") or f"Row {idx + 1}"),
             "y": max(0.08, min(0.64, y)),
-        })
+        }
+        raw_height = item.get("height_m")
+        if raw_height is not None:
+            try:
+                height_m = float(raw_height)
+            except (TypeError, ValueError):
+                height_m = None
+            if height_m is not None and math.isfinite(height_m):
+                truss["height_m"] = max(0.3, min(30.0, height_m))
+        normalized.append(truss)
         if len(normalized) >= 5:
             break
     return normalized or copy.deepcopy(DEFAULT_CONFIG["trusses"])
@@ -2290,6 +2299,13 @@ async def dmx_loop() -> None:
             next_frame = time.monotonic()
 
 
+def aim_telemetry_payload() -> dict[str, Any] | None:
+    """Live Aim target for Stage pop-outs; omitted entirely while Aim is off."""
+    if state.aim.mode == "off":
+        return None
+    return state.aim.snapshot()
+
+
 async def telemetry_loop() -> None:
     """Pushes UI telemetry at a steady 30 Hz, independent of DMX sends."""
     interval = 1.0 / 30.0
@@ -2335,6 +2351,9 @@ async def telemetry_loop() -> None:
             "channels": active_channels,
             "functions_version": functions_version,
         }
+        aim_payload = aim_telemetry_payload()
+        if aim_payload is not None:
+            payload["aim"] = aim_payload
         if functions_version != last_functions_version:
             payload["functions"] = state.functions
             last_functions_version = functions_version
@@ -2416,12 +2435,14 @@ def aim_calibrate_reply(msg: dict[str, Any]) -> dict[str, Any]:
         }
 
     head = aim.plan_position(fixture, state.trusses, state.aim_config)
+    height = aim.head_height_m(fixture, state.trusses, state.aim_config)
     result = aim.solve_scales(
         head,
         state.aim_config,
         aim.normalize_calibration(fixture.get("aim")),
         (msg.get("target_u"), msg.get("target_v")),
         (msg.get("observed_u"), msg.get("observed_v")),
+        height,
     )
     return {
         "type": "aim_calibrate_result",

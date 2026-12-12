@@ -1,0 +1,474 @@
+{
+  "cfg": {
+    "stage_width_m": 8.0,
+    "stage_depth_m": 6.0,
+    "truss_height_m": 4.5,
+    "glide_sec": 0.25,
+    "max_speed_deg_s": 300.0,
+    "release_sec": 1.0,
+    "follow_hold": true
+  },
+  "vectors": [
+    {
+      "name": "default-height",
+      "fixture": {
+        "id": "fx_default",
+        "x": 0.5,
+        "y": 0.12,
+        "truss_id": "truss_1",
+        "aim": {
+          "pan_center_byte": 128.0,
+          "pan_total_deg": 540.0,
+          "tilt_down_byte": 230.0,
+          "tilt_total_deg": 270.0,
+          "invert_pan": false,
+          "invert_tilt": false,
+          "plan_u": 0.5,
+          "plan_v": 0.3,
+          "height_m": null
+        }
+      },
+      "trusses": [
+        {
+          "id": "truss_1",
+          "label": "Back",
+          "y": 0.12
+        }
+      ],
+      "cfg": {
+        "stage_width_m": 8.0,
+        "stage_depth_m": 6.0,
+        "truss_height_m": 4.5,
+        "glide_sec": 0.25,
+        "max_speed_deg_s": 300.0,
+        "release_sec": 1.0,
+        "follow_hold": true
+      },
+      "height_m": 4.5,
+      "pan_byte": 140.54460750028684,
+      "tilt_byte": 200.90451783384512,
+      "expected": {
+        "u": 0.6500000000000001,
+        "v": 0.6999999999999997,
+        "range_m": 2.683281572999747,
+        "throw_m": 5.239274758971893,
+        "hit": true
+      }
+    },
+    {
+      "name": "low-height-behind",
+      "fixture": {
+        "id": "fx_low_behind",
+        "x": 0.5,
+        "y": 0.12,
+        "truss_id": "truss_1",
+        "aim": {
+          "pan_center_byte": 128.0,
+          "pan_total_deg": 540.0,
+          "tilt_down_byte": 230.0,
+          "tilt_total_deg": 270.0,
+          "invert_pan": false,
+          "invert_tilt": false,
+          "plan_u": 0.5,
+          "plan_v": 0.3,
+          "height_m": 3.0
+        }
+      },
+      "trusses": [
+        {
+          "id": "truss_1",
+          "label": "Back",
+          "y": 0.12
+        }
+      ],
+      "cfg": {
+        "stage_width_m": 8.0,
+        "stage_depth_m": 6.0,
+        "truss_height_m": 4.5,
+        "glide_sec": 0.25,
+        "max_speed_deg_s": 300.0,
+        "release_sec": 1.0,
+        "follow_hold": true
+      },
+      "height_m": 3.0,
+      "pan_byte": 213.0,
+      "tilt_byte": 209.40977992955663,
+      "expected": {
+        "u": 0.5,
+        "v": 0.10000000000000013,
+        "range_m": 1.199999999999999,
+        "throw_m": 3.2310988842807022,
+        "hit": true
+      }
+    },
+    {
+      "name": "tall-invert-pan",
+      "fixture": {
+        "id": "fx_tall",
+        "x": 0.25,
+        "y": 0.12,
+        "truss_id": "truss_1",
+        "aim": {
+          "pan_center_byte": 128.0,
+          "pan_total_deg": 540.0,
+          "tilt_down_byte": 230.0,
+          "tilt_total_deg": 270.0,
+          "invert_pan": true,
+          "invert_tilt": false,
+          "plan_u": 0.25,
+          "plan_v": 0.25,
+          "height_m": 9.0
+        }
+      },
+      "trusses": [
+        {
+          "id": "truss_1",
+          "label": "Back",
+          "y": 0.12
+        }
+      ],
+      "cfg": {
+        "stage_width_m": 8.0,
+        "stage_depth_m": 6.0,
+        "truss_height_m": 4.5,
+        "glide_sec": 0.25,
+        "max_speed_deg_s": 300.0,
+        "release_sec": 1.0,
+        "follow_hold": true
+      },
+      "height_m": 9.0,
+      "pan_byte": 100.79992452657302,
+      "tilt_byte": 197.52623901572093,
+      "expected": {
+        "u": 0.8999999999999999,
+        "v": 0.8000000000000004,
+        "range_m": 6.158733636065129,
+        "throw_m": 10.905503197927183,
+        "hit": true
+      }
+    },
+    {
+      "name": "low-invert-tilt",
+      "fixture": {
+        "id": "fx_low_tilt",
+        "x": 0.5,
+        "y": 0.12,
+        "truss_id": "truss_1",
+        "aim": {
+          "pan_center_byte": 128.0,
+          "pan_total_deg": 540.0,
+          "tilt_down_byte": 25.0,
+          "tilt_total_deg": 270.0,
+          "invert_pan": false,
+          "invert_tilt": true,
+          "plan_u": 0.5,
+          "plan_v": 0.3,
+          "height_m": 0.5
+        }
+      },
+      "trusses": [
+        {
+          "id": "truss_1",
+          "label": "Back",
+          "y": 0.12
+        }
+      ],
+      "cfg": {
+        "stage_width_m": 8.0,
+        "stage_depth_m": 6.0,
+        "truss_height_m": 4.5,
+        "glide_sec": 0.25,
+        "max_speed_deg_s": 300.0,
+        "release_sec": 1.0,
+        "follow_hold": true
+      },
+      "height_m": 0.5,
+      "pan_byte": 110.38424664650783,
+      "tilt_byte": 99.87163805796413,
+      "expected": {
+        "u": 0.30000000000000004,
+        "v": 0.65,
+        "range_m": 2.6400757564888173,
+        "throw_m": 2.6870057685088806,
+        "hit": true
+      }
+    },
+    {
+      "name": "shared-target-left",
+      "fixture": {
+        "id": "fx_left",
+        "x": 0.18,
+        "y": 0.12,
+        "truss_id": "truss_1",
+        "aim": {
+          "pan_center_byte": 128.0,
+          "pan_total_deg": 540.0,
+          "tilt_down_byte": 230.0,
+          "tilt_total_deg": 270.0,
+          "invert_pan": false,
+          "invert_tilt": false,
+          "plan_u": 0.18,
+          "plan_v": 0.1774193548387097,
+          "height_m": 4.5
+        }
+      },
+      "trusses": [
+        {
+          "id": "truss_1",
+          "label": "Back",
+          "y": 0.12
+        }
+      ],
+      "cfg": {
+        "stage_width_m": 8.0,
+        "stage_depth_m": 6.0,
+        "truss_height_m": 4.5,
+        "glide_sec": 0.25,
+        "max_speed_deg_s": 300.0,
+        "release_sec": 1.0,
+        "follow_hold": true
+      },
+      "height_m": 4.5,
+      "pan_byte": 157.36111426325007,
+      "tilt_byte": 178.43358735262186,
+      "expected": {
+        "u": 0.8800000000000001,
+        "v": 0.6700000000000003,
+        "range_m": 6.332052187999598,
+        "throw_m": 7.768197018069927,
+        "hit": true
+      }
+    },
+    {
+      "name": "shared-target-right",
+      "fixture": {
+        "id": "fx_right",
+        "x": 0.82,
+        "y": 0.12,
+        "truss_id": "truss_1",
+        "aim": {
+          "pan_center_byte": 128.0,
+          "pan_total_deg": 540.0,
+          "tilt_down_byte": 230.0,
+          "tilt_total_deg": 270.0,
+          "invert_pan": false,
+          "invert_tilt": false,
+          "plan_u": 0.82,
+          "plan_v": 0.1774193548387097,
+          "height_m": 3.0
+        }
+      },
+      "trusses": [
+        {
+          "id": "truss_1",
+          "label": "Back",
+          "y": 0.12
+        }
+      ],
+      "cfg": {
+        "stage_width_m": 8.0,
+        "stage_depth_m": 6.0,
+        "truss_height_m": 4.5,
+        "glide_sec": 0.25,
+        "max_speed_deg_s": 300.0,
+        "release_sec": 1.0,
+        "follow_hold": true
+      },
+      "height_m": 3.0,
+      "pan_byte": 132.35618372683095,
+      "tilt_byte": 187.55228215620718,
+      "expected": {
+        "u": 0.8799999999999999,
+        "v": 0.6700000000000003,
+        "range_m": 2.994208561799006,
+        "throw_m": 4.238547500211655,
+        "hit": true
+      }
+    },
+    {
+      "name": "truss-height-inherit",
+      "fixture": {
+        "id": "fx_truss_height",
+        "x": 0.4,
+        "y": 0.12,
+        "truss_id": "truss_1",
+        "aim": {
+          "pan_center_byte": 128.0,
+          "pan_total_deg": 540.0,
+          "tilt_down_byte": 230.0,
+          "tilt_total_deg": 270.0,
+          "invert_pan": false,
+          "invert_tilt": false,
+          "plan_u": 0.4,
+          "plan_v": 0.1774193548387097,
+          "height_m": null
+        }
+      },
+      "trusses": [
+        {
+          "id": "truss_1",
+          "label": "Back",
+          "y": 0.12,
+          "height_m": 3.2
+        }
+      ],
+      "cfg": {
+        "stage_width_m": 8.0,
+        "stage_depth_m": 6.0,
+        "truss_height_m": 4.5,
+        "glide_sec": 0.25,
+        "max_speed_deg_s": 300.0,
+        "release_sec": 1.0,
+        "follow_hold": true
+      },
+      "height_m": 3.2,
+      "pan_byte": 148.50746340915424,
+      "tilt_byte": 185.1462872191167,
+      "expected": {
+        "u": 0.7,
+        "v": 0.6000000000000002,
+        "range_m": 3.491228789400312,
+        "throw_m": 4.735892572677042,
+        "hit": true
+      }
+    },
+    {
+      "name": "global-height-inherit",
+      "fixture": {
+        "id": "fx_global_height",
+        "x": 0.6,
+        "y": 0.12,
+        "truss_id": "truss_1",
+        "aim": {
+          "pan_center_byte": 128.0,
+          "pan_total_deg": 540.0,
+          "tilt_down_byte": 230.0,
+          "tilt_total_deg": 270.0,
+          "invert_pan": false,
+          "invert_tilt": false,
+          "plan_u": 0.6,
+          "plan_v": 0.15,
+          "height_m": null
+        }
+      },
+      "trusses": [
+        {
+          "id": "truss_1",
+          "label": "Back",
+          "y": 0.12
+        }
+      ],
+      "cfg": {
+        "stage_width_m": 8.0,
+        "stage_depth_m": 6.0,
+        "truss_height_m": 4.5,
+        "glide_sec": 0.25,
+        "max_speed_deg_s": 300.0,
+        "release_sec": 1.0,
+        "follow_hold": true
+      },
+      "height_m": 4.5,
+      "pan_byte": 115.7853315138998,
+      "tilt_byte": 192.99718243838203,
+      "expected": {
+        "u": 0.4,
+        "v": 0.6999999999999996,
+        "range_m": 3.6674241641784477,
+        "throw_m": 5.805170109479996,
+        "hit": true
+      }
+    },
+    {
+      "name": "past-vertical-miss",
+      "fixture": {
+        "id": "fx_past",
+        "x": 0.5,
+        "y": 0.12,
+        "truss_id": "truss_1",
+        "aim": {
+          "pan_center_byte": 128.0,
+          "pan_total_deg": 540.0,
+          "tilt_down_byte": 230.0,
+          "tilt_total_deg": 270.0,
+          "invert_pan": false,
+          "invert_tilt": false,
+          "plan_u": 0.5,
+          "plan_v": 0.3,
+          "height_m": 3.0
+        }
+      },
+      "trusses": [
+        {
+          "id": "truss_1",
+          "label": "Back",
+          "y": 0.12
+        }
+      ],
+      "cfg": {
+        "stage_width_m": 8.0,
+        "stage_depth_m": 6.0,
+        "truss_height_m": 4.5,
+        "glide_sec": 0.25,
+        "max_speed_deg_s": 300.0,
+        "release_sec": 1.0,
+        "follow_hold": true
+      },
+      "height_m": 3.0,
+      "pan_byte": 160.0,
+      "tilt_byte": 10.0,
+      "expected": {
+        "u": 10.440047927641183,
+        "v": 5.7181373370328075,
+        "range_m": 85.90875984874654,
+        "throw_m": 85.9611250435312,
+        "hit": false
+      }
+    },
+    {
+      "name": "horizon-clamp",
+      "fixture": {
+        "id": "fx_horizon",
+        "x": 0.5,
+        "y": 0.12,
+        "truss_id": "truss_1",
+        "aim": {
+          "pan_center_byte": 128.0,
+          "pan_total_deg": 540.0,
+          "tilt_down_byte": 230.0,
+          "tilt_total_deg": 270.0,
+          "invert_pan": false,
+          "invert_tilt": false,
+          "plan_u": 0.5,
+          "plan_v": 0.3,
+          "height_m": 3.0
+        }
+      },
+      "trusses": [
+        {
+          "id": "truss_1",
+          "label": "Back",
+          "y": 0.12
+        }
+      ],
+      "cfg": {
+        "stage_width_m": 8.0,
+        "stage_depth_m": 6.0,
+        "truss_height_m": 4.5,
+        "glide_sec": 0.25,
+        "max_speed_deg_s": 300.0,
+        "release_sec": 1.0,
+        "follow_hold": true
+      },
+      "height_m": 3.0,
+      "pan_byte": 90.0,
+      "tilt_byte": 146.88888888888889,
+      "expected": {
+        "u": -10.090410395879728,
+        "v": 2.670421365188591,
+        "range_m": 85.90875984874654,
+        "throw_m": 85.9611250435312,
+        "hit": false
+      }
+    }
+  ]
+}

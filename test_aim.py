@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import math
 import unittest
+from pathlib import Path
 
 import aim
 import app
@@ -94,6 +96,172 @@ class GeometryTests(unittest.TestCase):
         self.assertAlmostEqual(aim.plan_position(no_truss, TRUSSES, DEFAULT_CFG)[1], 0.15)
 
 
+class HeadHeightTests(unittest.TestCase):
+    def test_resolution_order(self):
+        cfg = aim.normalize_config({"truss_height_m": 4.5})
+        truss = [{"id": "truss_1", "height_m": 5.0}]
+        fixture = moving_fixture(aim={"height_m": 3.2})
+        self.assertEqual(aim.head_height_m(fixture, truss, cfg), 3.2)
+        self.assertEqual(aim.head_height_m(moving_fixture(), truss, cfg), 5.0)
+        self.assertEqual(aim.head_height_m(moving_fixture(), TRUSSES, cfg), 4.5)
+
+    def test_bad_values_fall_through_and_clamp(self):
+        cfg = aim.normalize_config({"truss_height_m": 4.5})
+        truss = [{"id": "truss_1", "height_m": "garbage"}]
+        for bad in (None, "x", float("nan"), float("inf"), float("-inf"), True):
+            fixture = moving_fixture(aim={"height_m": bad})
+            self.assertEqual(aim.head_height_m(fixture, truss, cfg), 4.5, bad)
+
+        low = moving_fixture(aim={"height_m": 0.1})
+        high = moving_fixture(aim={"height_m": 99})
+        self.assertEqual(aim.head_height_m(low, TRUSSES, cfg), 0.3)
+        self.assertEqual(aim.head_height_m(high, TRUSSES, cfg), 30.0)
+        low_truss = [{"id": "truss_1", "height_m": 0.1}]
+        high_truss = [{"id": "truss_1", "height_m": 99}]
+        self.assertEqual(aim.head_height_m(moving_fixture(), low_truss, cfg), 0.3)
+        self.assertEqual(aim.head_height_m(moving_fixture(), high_truss, cfg), 30.0)
+
+    def test_normalize_calibration_height(self):
+        self.assertIsNone(aim.normalize_calibration({})["height_m"])
+        self.assertEqual(
+            aim.normalize_calibration({"height_m": 2.5})["height_m"], 2.5
+        )
+        self.assertEqual(
+            aim.normalize_calibration({"height_m": 0})["height_m"], 0.3
+        )
+        self.assertEqual(
+            aim.normalize_calibration({"height_m": 100})["height_m"], 30.0
+        )
+        for bad in ("x", None, float("nan"), float("inf"), True):
+            self.assertIsNone(
+                aim.normalize_calibration({"height_m": bad})["height_m"], bad
+            )
+
+
+class ForwardFloorPointTests(unittest.TestCase):
+    CFG = aim.normalize_config({})
+    HEAD = (0.5, 0.3)
+
+    def test_round_trip_with_height_and_inversion(self):
+        targets = ((0.5, 0.3), (0.35, 0.7), (0.5, 0.1), (0.95, 0.95))
+        for height in (0.5, 3.0, 4.5, 9.0):
+            for invert_pan in (False, True):
+                for invert_tilt in (False, True):
+                    cal = aim.normalize_calibration({
+                        "invert_pan": invert_pan,
+                        "invert_tilt": invert_tilt,
+                        "tilt_down_byte": 25.0 if invert_tilt else 230.0,
+                    })
+                    for target in targets:
+                        msg = (height, invert_pan, invert_tilt, target)
+                        pan, tilt = aim.aim_bytes(
+                            self.HEAD, target, cal, self.CFG, height
+                        )
+                        point = aim.forward_floor_point(
+                            self.HEAD, height, cal, self.CFG, pan, tilt
+                        )
+                        self.assertTrue(point["hit"], msg)
+                        self.assertAlmostEqual(
+                            point["u"], target[0], delta=0.01, msg=msg
+                        )
+                        self.assertAlmostEqual(
+                            point["v"], target[1], delta=0.01, msg=msg
+                        )
+
+    def test_two_heads_at_different_heights_hit_one_spot(self):
+        target = (0.88, 0.67)
+        head_v = 0.10 + 0.40 * (0.12 / 0.62)
+        results = []
+        for head_u, height in ((0.18, 4.5), (0.82, 3.0)):
+            head = (head_u, head_v)
+            pan, tilt = aim.aim_bytes(
+                head, target, DEFAULT_CAL, self.CFG, height
+            )
+            point = aim.forward_floor_point(
+                head, height, DEFAULT_CAL, self.CFG, pan, tilt
+            )
+            self.assertTrue(point["hit"])
+            self.assertAlmostEqual(point["u"], target[0], delta=0.01)
+            self.assertAlmostEqual(point["v"], target[1], delta=0.01)
+            results.append((pan, tilt))
+        self.assertNotEqual(results[0], results[1])
+
+    def test_past_vertical_flips_and_horizon_is_a_miss(self):
+        past = aim.forward_floor_point(
+            self.HEAD, 3.0, DEFAULT_CAL, self.CFG, 128.0, 10.0
+        )
+        self.assertFalse(past["hit"])
+        self.assertGreater(past["range_m"], 0.0)
+        self.assertTrue(math.isfinite(past["u"]))
+        self.assertTrue(math.isfinite(past["v"]))
+        self.assertTrue(math.isfinite(past["throw_m"]))
+
+        tilt_at_clamp = (
+            DEFAULT_CAL["tilt_down_byte"]
+            - 88.0 / (DEFAULT_CAL["tilt_total_deg"] / 255.0)
+        )
+        horizon = aim.forward_floor_point(
+            self.HEAD, 3.0, DEFAULT_CAL, self.CFG, 128.0, tilt_at_clamp
+        )
+        self.assertFalse(horizon["hit"])
+        self.assertAlmostEqual(
+            horizon["range_m"], 3.0 * math.tan(math.radians(88.0))
+        )
+
+        for bad in (float("nan"), float("inf"), float("-inf"), -50.0, 900.0):
+            point = aim.forward_floor_point(
+                self.HEAD, 3.0, DEFAULT_CAL, self.CFG, bad, bad
+            )
+            for key in ("u", "v", "range_m", "throw_m"):
+                self.assertTrue(math.isfinite(point[key]), (bad, key))
+
+
+class LegacyVectorTests(unittest.TestCase):
+    def test_old_config_without_height_produces_same_bytes(self):
+        cases = (
+            ((0.5, 0.3), (0.5, 0.3), 128.0, 230.0),
+            (
+                (0.5, 0.3),
+                (0.35, 0.7),
+                115.45539249971317,
+                200.90451783384512,
+            ),
+            (
+                (0.18, 0.1774193548387097),
+                (0.88, 0.67),
+                157.36111426325007,
+                178.43358735262186,
+            ),
+            (
+                (0.5, 0.2),
+                (0.75, 0.7),
+                143.9091985539349,
+                193.44727951044163,
+            ),
+            (
+                (0.1, 0.5),
+                (0.9, 0.1),
+                180.2070213536922,
+                176.50587949348133,
+            ),
+        )
+        old_cal = {k: v for k, v in DEFAULT_CAL.items() if k != "height_m"}
+        for head, target, expected_pan, expected_tilt in cases:
+            pan, tilt = aim.aim_bytes(head, target, old_cal, DEFAULT_CFG)
+            self.assertAlmostEqual(pan, expected_pan, places=9)
+            self.assertAlmostEqual(tilt, expected_tilt, places=9)
+
+        inverted = aim.normalize_calibration({
+            "invert_pan": True,
+            "invert_tilt": True,
+        })
+        pan, tilt = aim.aim_bytes(
+            (0.5, 0.3), (0.8, 0.7), inverted, DEFAULT_CFG
+        )
+        self.assertAlmostEqual(pan, 106.75, places=9)
+        self.assertAlmostEqual(tilt, 255.0, places=9)
+
+
 def floor_point_from_bytes(head, pan_byte, tilt_byte, cfg, cal):
     """Forward kinematics used to fabricate a measured landing in tests."""
     pan_sign = -1.0 if cal["invert_pan"] else 1.0
@@ -108,6 +276,135 @@ def floor_point_from_bytes(head, pan_byte, tilt_byte, cfg, cal):
         (hx + math.sin(pan_rad) * ground) / cfg["stage_width_m"] + 0.5,
         (hz + math.cos(pan_rad) * ground) / cfg["stage_depth_m"],
     )
+
+
+def build_vector_table():
+    """Deterministic Aim vectors shared with the Phase 2 JS parity test."""
+    cfg = aim.normalize_config({})
+    trusses = [{"id": "truss_1", "label": "Back", "y": 0.12}]
+    vectors = []
+
+    def fixture(fid, u, v, **overrides):
+        cal = {
+            "pan_center_byte": 128.0,
+            "pan_total_deg": 540.0,
+            "tilt_down_byte": 230.0,
+            "tilt_total_deg": 270.0,
+            "invert_pan": False,
+            "invert_tilt": False,
+            "plan_u": u,
+            "plan_v": v,
+            "height_m": None,
+        }
+        cal.update(overrides)
+        return {
+            "id": fid,
+            "x": u,
+            "y": 0.12,
+            "truss_id": "truss_1",
+            "aim": cal,
+        }
+
+    def add_raw(name, fx, rows, pan, tilt):
+        height = aim.head_height_m(fx, rows, cfg)
+        head = aim.plan_position(fx, rows, cfg)
+        cal = aim.normalize_calibration(fx.get("aim"))
+        point = aim.forward_floor_point(
+            head, height, cal, cfg, pan, tilt
+        )
+        vectors.append({
+            "name": name,
+            "fixture": fx,
+            "trusses": rows,
+            "cfg": cfg,
+            "height_m": height,
+            "pan_byte": pan,
+            "tilt_byte": tilt,
+            "expected": {
+                "u": point["u"],
+                "v": point["v"],
+                "range_m": point["range_m"],
+                "throw_m": point["throw_m"],
+                "hit": point["hit"],
+            },
+        })
+
+    def add_from_target(name, fx, target, rows=None):
+        rows = trusses if rows is None else rows
+        height = aim.head_height_m(fx, rows, cfg)
+        head = aim.plan_position(fx, rows, cfg)
+        cal = aim.normalize_calibration(fx.get("aim"))
+        pan, tilt = aim.aim_bytes(head, target, cal, cfg, height)
+        add_raw(name, fx, rows, pan, tilt)
+
+    add_from_target(
+        "default-height",
+        fixture("fx_default", 0.5, 0.3),
+        (0.65, 0.7),
+    )
+    add_from_target(
+        "low-height-behind",
+        fixture("fx_low_behind", 0.5, 0.3, height_m=3.0),
+        (0.5, 0.1),
+    )
+    add_from_target(
+        "tall-invert-pan",
+        fixture("fx_tall", 0.25, 0.25, height_m=9.0, invert_pan=True),
+        (0.9, 0.8),
+    )
+    add_from_target(
+        "low-invert-tilt",
+        fixture(
+            "fx_low_tilt",
+            0.5,
+            0.3,
+            height_m=0.5,
+            invert_tilt=True,
+            tilt_down_byte=25.0,
+        ),
+        (0.3, 0.65),
+    )
+    shared_v = 0.10 + 0.40 * (0.12 / 0.62)
+    add_from_target(
+        "shared-target-left",
+        fixture("fx_left", 0.18, shared_v, height_m=4.5),
+        (0.88, 0.67),
+    )
+    add_from_target(
+        "shared-target-right",
+        fixture("fx_right", 0.82, shared_v, height_m=3.0),
+        (0.88, 0.67),
+    )
+    truss_with_height = [
+        {"id": "truss_1", "label": "Back", "y": 0.12, "height_m": 3.2}
+    ]
+    add_from_target(
+        "truss-height-inherit",
+        fixture("fx_truss_height", 0.4, shared_v),
+        (0.7, 0.6),
+        truss_with_height,
+    )
+    add_from_target(
+        "global-height-inherit",
+        fixture("fx_global_height", 0.6, 0.15),
+        (0.4, 0.7),
+    )
+    add_raw(
+        "past-vertical-miss",
+        fixture("fx_past", 0.5, 0.3, height_m=3.0),
+        trusses,
+        160.0,
+        10.0,
+    )
+    horizon_tilt = 230.0 - 88.0 / (270.0 / 255.0)
+    add_raw(
+        "horizon-clamp",
+        fixture("fx_horizon", 0.5, 0.3, height_m=3.0),
+        trusses,
+        90.0,
+        horizon_tilt,
+    )
+    return {"cfg": cfg, "vectors": vectors}
 
 
 class ScaleSolveTests(unittest.TestCase):
@@ -150,6 +447,43 @@ class ScaleSolveTests(unittest.TestCase):
         landed = floor_point_from_bytes(head, pan_byte, tilt_byte, self.CFG, true_cal)
         self.assertAlmostEqual(landed[0], target[0], delta=0.01)
         self.assertAlmostEqual(landed[1], target[1], delta=0.01)
+
+    def test_non_default_height_recovers_true_scales(self):
+        head = (0.5, 0.2)
+        target = (0.75, 0.7)
+        height = 3.0
+        current = aim.normalize_calibration({
+            "pan_total_deg": 540,
+            "tilt_total_deg": 270,
+        })
+        true_cal = aim.normalize_calibration({
+            "pan_total_deg": 720,
+            "tilt_total_deg": 180,
+        })
+        pan_byte, tilt_byte = aim.aim_bytes(
+            head, target, current, self.CFG, height
+        )
+        landed = aim.forward_floor_point(
+            head, height, true_cal, self.CFG, pan_byte, tilt_byte
+        )
+        self.assertTrue(landed["hit"])
+
+        result = aim.solve_scales(
+            head,
+            self.CFG,
+            current,
+            target,
+            (landed["u"], landed["v"]),
+            height,
+        )
+
+        self.assertTrue(result["ok"], result)
+        self.assertAlmostEqual(
+            result["pan_total_deg"], 720.0, delta=720.0 * 0.01
+        )
+        self.assertAlmostEqual(
+            result["tilt_total_deg"], 180.0, delta=180.0 * 0.01
+        )
 
     def test_small_byte_offsets_warn_and_keep_current_scales(self):
         head = (0.5, 0.2)
@@ -345,6 +679,31 @@ class AimStateTests(unittest.TestCase):
         self.assertEqual(state.release, 0.0)
 
 
+class TelemetryAimTests(unittest.TestCase):
+    def test_aim_payload_only_while_active(self):
+        original = app.state.aim
+        try:
+            app.state.aim = aim.AimState()
+            self.assertIsNone(app.aim_telemetry_payload())
+
+            self.assertTrue(app.state.aim.set("click", 0.2, 0.8))
+            self.assertEqual(
+                app.aim_telemetry_payload(),
+                {"mode": "click", "u": 0.2, "v": 0.8},
+            )
+
+            self.assertTrue(app.state.aim.set("follow", 0.25, 0.75))
+            self.assertEqual(
+                app.aim_telemetry_payload(),
+                {"mode": "follow", "u": 0.25, "v": 0.75},
+            )
+
+            self.assertTrue(app.state.aim.set("off"))
+            self.assertIsNone(app.aim_telemetry_payload())
+        finally:
+            app.state.aim = original
+
+
 class LayeringTests(unittest.TestCase):
     def setUp(self):
         self.fixture = moving_fixture()
@@ -452,6 +811,42 @@ class LayeringTests(unittest.TestCase):
         self.assertIn(2, result)
 
 
+class VectorTableTests(unittest.TestCase):
+    def test_written_table_matches_computed_vectors(self):
+        path = Path(__file__).with_name("test_vectors_aim.json")
+        table = build_vector_table()
+        path.write_text(
+            json.dumps(table, indent=2) + "\n", encoding="utf-8"
+        )
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(loaded, table)
+        self.assertGreaterEqual(len(table["vectors"]), 10)
+        names = [vector["name"] for vector in table["vectors"]]
+        self.assertIn("shared-target-left", names)
+        self.assertIn("shared-target-right", names)
+
+        for vector in table["vectors"]:
+            expected = vector["expected"]
+            fixture = vector["fixture"]
+            point = aim.forward_floor_point(
+                (fixture["aim"]["plan_u"], fixture["aim"]["plan_v"]),
+                vector["height_m"],
+                fixture["aim"],
+                vector["cfg"],
+                vector["pan_byte"],
+                vector["tilt_byte"],
+            )
+            self.assertAlmostEqual(point["u"], expected["u"], places=12)
+            self.assertAlmostEqual(point["v"], expected["v"], places=12)
+            self.assertAlmostEqual(
+                point["range_m"], expected["range_m"], places=12
+            )
+            self.assertAlmostEqual(
+                point["throw_m"], expected["throw_m"], places=12
+            )
+            self.assertEqual(point["hit"], expected["hit"])
+
+
 class ConfigRoundTripTests(unittest.TestCase):
     def test_normalize_fixtures_preserves_and_defaults_aim(self):
         fixture = moving_fixture(
@@ -473,6 +868,51 @@ class ConfigRoundTripTests(unittest.TestCase):
 
         without = app.normalize_fixtures([moving_fixture(id="fx_plain")], TRUSSES)[0]
         self.assertNotIn("aim", without)
+
+    def test_aim_height_survives_fixture_save_and_preset_path(self):
+        fixture = moving_fixture(
+            aim={"height_m": 2.75, "plan_u": 0.4, "plan_v": 0.2}
+        )
+        normalized = app.normalize_fixtures([fixture], TRUSSES)
+        self.assertEqual(normalized[0]["aim"]["height_m"], 2.75)
+        again = app.normalize_fixtures(normalized, TRUSSES)
+        self.assertEqual(again[0]["aim"]["height_m"], 2.75)
+
+    def test_truss_height_round_trip_and_omission(self):
+        trusses = app.normalize_trusses([
+            {"id": "a", "y": 0.12, "height_m": 3.25},
+            {"id": "b", "y": 0.20, "height_m": None},
+            {"id": "c", "y": 0.30, "height_m": "bad"},
+            {"id": "d", "y": 0.40, "height_m": 0.01},
+            {"id": "e", "y": 0.50, "height_m": 99},
+        ])
+        self.assertEqual(trusses[0]["height_m"], 3.25)
+        self.assertNotIn("height_m", trusses[1])
+        self.assertNotIn("height_m", trusses[2])
+        self.assertEqual(trusses[3]["height_m"], 0.3)
+        self.assertEqual(trusses[4]["height_m"], 30.0)
+        self.assertEqual(app.normalize_trusses(trusses), trusses)
+
+    def test_preset_height_payload_survives_normalization(self):
+        preset = {
+            "trusses": [
+                {
+                    "id": "truss_1",
+                    "label": "Back",
+                    "y": 0.12,
+                    "height_m": 3.4,
+                }
+            ],
+            "fixtures": [
+                moving_fixture(
+                    aim={"height_m": 2.4, "plan_u": 0.3, "plan_v": 0.5}
+                )
+            ],
+        }
+        trusses = app.normalize_trusses(preset["trusses"])
+        fixtures = app.normalize_fixtures(preset["fixtures"], trusses)
+        self.assertEqual(trusses[0]["height_m"], 3.4)
+        self.assertEqual(fixtures[0]["aim"]["height_m"], 2.4)
 
     def test_snapshot_exposes_aim(self):
         snapshot = app.get_full_snapshot()

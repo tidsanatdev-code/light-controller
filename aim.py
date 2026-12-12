@@ -30,6 +30,7 @@ DEFAULT_CALIBRATION: dict[str, Any] = {
     "invert_tilt": False,
     "plan_u": None,
     "plan_v": None,
+    "height_m": None,
 }
 
 
@@ -51,6 +52,19 @@ def _flag(value: Any, default: bool) -> bool:
     if isinstance(value, (int, float)) and math.isfinite(value):
         return bool(value)
     return default
+
+
+def _optional_height(value: Any) -> float | None:
+    """Return a clamped mount height, or None when the value is absent/bad."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(result):
+        return None
+    return _clamp(result, 0.3, 30.0)
 
 
 def normalize_config(raw: Any) -> dict[str, Any]:
@@ -85,6 +99,7 @@ def normalize_calibration(raw: Any) -> dict[str, Any]:
         "invert_tilt": _flag(source.get("invert_tilt"), False),
         "plan_u": None if plan_u is None else _clamp(_finite(plan_u, 0.5), 0.0, 1.0),
         "plan_v": None if plan_v is None else _clamp(_finite(plan_v, 0.5), 0.0, 1.0),
+        "height_m": _optional_height(source.get("height_m")),
     }
 
 
@@ -114,19 +129,51 @@ def plan_position(
     return _clamp(u, 0.0, 1.0), _clamp(v, 0.0, 1.0)
 
 
+def head_height_m(
+    fixture: dict[str, Any],
+    trusses: list[dict[str, Any]] | None,
+    cfg: dict[str, Any] | None = None,
+) -> float:
+    """Mount height in metres: fixture override, then truss row, then global."""
+    cal = normalize_calibration(fixture.get("aim"))
+    if cal["height_m"] is not None:
+        return cal["height_m"]
+
+    truss_id = fixture.get("truss_id")
+    for truss in trusses or []:
+        if not isinstance(truss, dict) or truss.get("id") != truss_id:
+            continue
+        height = _optional_height(truss.get("height_m"))
+        if height is not None:
+            return height
+        break
+
+    return _clamp(normalize_config(cfg)["truss_height_m"], 0.3, 30.0)
+
+
 def aim_bytes(
     head_pos: tuple[float, float],
     target_uv: tuple[float, float],
     cal: dict[str, Any] | None,
     cfg: dict[str, Any] | None,
+    height_m: float | None = None,
 ) -> tuple[float, float]:
-    """Convert a plan-view head/target pair to unrounded pan/tilt bytes."""
+    """Convert a plan-view head/target pair to unrounded pan/tilt bytes.
+
+    ``height_m`` is the head's own mount height; ``None`` keeps the legacy
+    global ``truss_height_m`` behaviour.
+    """
     active_cfg = normalize_config(cfg)
     active_cal = normalize_calibration(cal)
 
     width = active_cfg["stage_width_m"]
     depth = active_cfg["stage_depth_m"]
-    height = active_cfg["truss_height_m"]
+    active_height = _optional_height(height_m)
+    height = (
+        active_cfg["truss_height_m"]
+        if active_height is None
+        else active_height
+    )
 
     head_u, head_v = head_pos
     target_u, target_v = target_uv
@@ -185,6 +232,7 @@ def solve_scales(
     cal: dict[str, Any] | None,
     target_uv: Any,
     observed_uv: Any,
+    height_m: float | None = None,
 ) -> dict[str, Any]:
     """Estimate pan/tilt degrees-per-255 from one measured landing.
 
@@ -216,7 +264,12 @@ def solve_scales(
 
     width = active_cfg["stage_width_m"]
     depth = active_cfg["stage_depth_m"]
-    height = active_cfg["truss_height_m"]
+    active_height = _optional_height(height_m)
+    height = (
+        active_cfg["truss_height_m"]
+        if active_height is None
+        else active_height
+    )
     head_u = _clamp(float(head_pos[0]), 0.0, 1.0)
     head_v = _clamp(float(head_pos[1]), 0.0, 1.0)
     hx = (head_u - 0.5) * width
@@ -236,7 +289,7 @@ def solve_scales(
     observed_pan, observed_tilt = floor_angles(observed)
 
     pan_byte, tilt_byte = aim_bytes(
-        (head_u, head_v), target, active_cal, active_cfg
+        (head_u, head_v), target, active_cal, active_cfg, height
     )
     pan_offset = float(pan_byte) - active_cal["pan_center_byte"]
     tilt_offset = active_cal["tilt_down_byte"] - float(tilt_byte)
@@ -300,6 +353,68 @@ def solve_scales(
 
     result["ok"] = bool(pan_ok and tilt_ok)
     return result
+
+
+def forward_floor_point(
+    head_pos: tuple[float, float],
+    height_m: float,
+    cal: dict[str, Any] | None,
+    cfg: dict[str, Any] | None,
+    pan_byte: float,
+    tilt_byte: float,
+) -> dict[str, Any]:
+    """Project live pan/tilt bytes onto the floor plane (z = 0).
+
+    Returns ``u``/``v`` (unclamped), horizontal ``range_m``, beam ``throw_m``
+    and ``hit``.  A beam tilted past vertical flips to the opposite side; one
+    at or past the horizon is clamped to 88 degrees and reported as a miss.
+    """
+    active_cfg = normalize_config(cfg)
+    active_cal = normalize_calibration(cal)
+    active_height = _optional_height(height_m)
+    height = (
+        active_cfg["truss_height_m"]
+        if active_height is None
+        else active_height
+    )
+    width = active_cfg["stage_width_m"]
+    depth = active_cfg["stage_depth_m"]
+
+    pan = _clamp(_finite(pan_byte, 0.0), 0.0, 255.0)
+    tilt = _clamp(_finite(tilt_byte, 0.0), 0.0, 255.0)
+
+    pan_deg = (
+        (pan - active_cal["pan_center_byte"])
+        * (active_cal["pan_total_deg"] / 255.0)
+    )
+    if active_cal["invert_pan"]:
+        pan_deg = -pan_deg
+
+    tilt_deg = (
+        (active_cal["tilt_down_byte"] - tilt)
+        * (active_cal["tilt_total_deg"] / 255.0)
+    )
+    if active_cal["invert_tilt"]:
+        tilt_deg = -tilt_deg
+    if tilt_deg < 0.0:
+        # Tilted past vertical: the beam emerges on the opposite pan side.
+        pan_deg += 180.0
+        tilt_deg = -tilt_deg
+
+    t_eff = min(tilt_deg, 88.0)
+    range_m = height * math.tan(math.radians(t_eff))
+    pan_rad = math.radians(pan_deg)
+    head_u = _clamp(_finite(head_pos[0], 0.5), 0.0, 1.0)
+    head_v = _clamp(_finite(head_pos[1], 0.5), 0.0, 1.0)
+    x = (head_u - 0.5) * width + math.sin(pan_rad) * range_m
+    z = head_v * depth + math.cos(pan_rad) * range_m
+    return {
+        "u": x / width + 0.5,
+        "v": z / depth,
+        "range_m": range_m,
+        "throw_m": math.hypot(range_m, height),
+        "hit": tilt_deg < 88.0,
+    }
 
 
 class AimSmoother:
@@ -460,8 +575,9 @@ class AimLayer:
 
             cal = normalize_calibration(fixture.get("aim"))
             head = plan_position(fixture, trusses, active_cfg)
+            height = head_height_m(fixture, trusses, active_cfg)
             target_pan, target_tilt = aim_bytes(
-                head, (aim_state.u, aim_state.v), cal, active_cfg
+                head, (aim_state.u, aim_state.v), cal, active_cfg, height
             )
 
             smoother = self._smoothers.get(key)

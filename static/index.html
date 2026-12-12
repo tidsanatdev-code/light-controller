@@ -2309,6 +2309,10 @@
                     <label for="aimTiltTotal"><span>Tilt range</span><span class="mono">°</span></label>
                     <input id="aimTiltTotal" type="number" min="90" max="540" step="1" value="270" onchange="aimCalChanged()" />
                   </div>
+                  <div class="ctrl-box">
+                    <label for="aimMountHeight"><span>Mount height</span><span class="mono">m</span></label>
+                    <input id="aimMountHeight" type="number" min="0.3" max="30" step="0.1" placeholder="4.5" onchange="aimCalChanged()" />
+                  </div>
                 </div>
                 <div class="aim-live-row">
                   <span>Live bytes</span>
@@ -2781,6 +2785,14 @@
                 <p>Low disables pool ellipses and lowers the backing-store resolution. Auto changes quality only, never your frame-rate target.</p>
               </div>
               <div id="settingsQualityControl" class="fps-control"></div>
+            </div>
+
+            <div class="setting-block">
+              <div class="setting-copy">
+                <h3>Stage beam geometry</h3>
+                <p>Physical follows the Aim calibration and each head's mount height. Auto uses the physical preview only while Aim is active.</p>
+              </div>
+              <div id="settingsGeometryControl" class="fps-control"></div>
             </div>
 
             <div class="readout-panel">
@@ -3497,6 +3509,21 @@
           }
           updateBadge("qlcBadge", msg.qlc_connected, "QLC+ 5");
           nodeUiOnTelemetry(msg);
+          // Live Aim target for the Stage view (pop-outs included). The
+          // server omits the key while Aim is off.
+          if (msg.aim && typeof msg.aim === "object") {
+            const aimMode = String(msg.aim.mode || "off");
+            const aimU = Number(msg.aim.u);
+            const aimV = Number(msg.aim.v);
+            const aimChanged = stageAim.mode !== aimMode;
+            stageAim.mode = aimMode;
+            if (Number.isFinite(aimU)) stageAim.u = aimU;
+            if (Number.isFinite(aimV)) stageAim.v = aimV;
+            if (aimChanged) requestStageDraw();
+          } else if (stageAim.mode !== "off") {
+            stageAim.mode = "off";
+            requestStageDraw();
+          }
           if (typeof msg.audio_paused_by_blackout === "boolean") {
             state.audio_paused_by_blackout = msg.audio_paused_by_blackout;
             setAudioPauseHint(msg.audio_paused_by_blackout);
@@ -3844,6 +3871,20 @@
       pushAudioConfig();
     }
 
+    function updateTrussHeight(idx, input) {
+      const t = state.trusses[idx];
+      if (!t) return;
+      const height = aimOptionalHeight(input.value);
+      if (height === null) {
+        delete t.height_m;
+        input.value = "";
+      } else {
+        t.height_m = Number(height.toFixed(3));
+        input.value = String(t.height_m);
+      }
+      pushAudioConfig();
+    }
+
     function removeTrussRow(idx, ev) {
       ev.stopPropagation();
       if (state.trusses.length <= 1) {
@@ -3878,6 +3919,14 @@
             Depth
             <input type="range" min="0.08" max="0.64" step="0.02" value="${t.y}" style="width:65px;"
               oninput="updateTrussY(${idx}, this.value)" />
+          </label>
+          <label style="display:flex; align-items:center; gap:4px; color:var(--muted);" onclick="event.stopPropagation()"
+            title="Mount height in metres; blank inherits the Aim stage truss height">
+            Height
+            <input type="number" min="0.3" max="30" step="0.1" style="width:54px;"
+              value="${t.height_m === null || t.height_m === undefined ? "" : t.height_m}"
+              placeholder="${aimUi.cfg.truss_height_m}"
+              onchange="updateTrussHeight(${idx}, this)" />
           </label>
           <button style="padding:1px 6px; font-size:0.7rem;" onclick="removeTrussRow(${idx}, event)" title="Remove row">✕</button>
         </div>
@@ -4034,6 +4083,21 @@
       pushAudioConfig();
     }
 
+    function updateFixtureHeight(idx, input) {
+      const fx = state.fixtures[idx];
+      if (!fx) return;
+      const height = aimOptionalHeight(input.value);
+      fx.aim = { ...(fx.aim && typeof fx.aim === "object" ? fx.aim : {}) };
+      if (height === null) {
+        delete fx.aim.height_m;
+        input.value = "";
+      } else {
+        fx.aim.height_m = Number(height.toFixed(3));
+        input.value = String(fx.aim.height_m);
+      }
+      pushAudioConfig();
+    }
+
     function renderFixtureStrip() {
       const strip = document.getElementById("fixtureStrip");
       strip.innerHTML = state.fixtures.map((fx, idx) => {
@@ -4118,6 +4182,14 @@
               <option value="RGB" ${fx.mode === "RGB" ? "selected" : ""}>3ch RGB</option>
             </select>
           </div>
+          ${fx.mode === "MOVING" ? `
+          <div class="field">
+            <label>Mount height (m)</label>
+            <input type="number" min="0.3" max="30" step="0.1"
+              value="${fx.aim && fx.aim.height_m !== null && fx.aim.height_m !== undefined ? fx.aim.height_m : ""}"
+              placeholder="${aimInheritedHeight(fx).toFixed(1)}"
+              onchange="updateFixtureHeight(${idx}, this)" />
+          </div>` : ""}
           <label class="field-check full">
             <input type="checkbox" ${fx.audio_sync ? "checked" : ""} onchange="updateFixtureField(${idx}, 'audio_sync', this.checked)" />
             Audio reactive
@@ -4157,6 +4229,16 @@
     let stageAutoGoodAt = 0;
     let stageLastUiAt = 0;
     let stageAchievedFps = 0;
+    const stageAim = { mode: "off", u: 0.5, v: 0.5 };
+    let stagePhysBlend = 0;
+    let stagePhysLastAt = 0;
+    let stageBeamGeometry = "auto";
+    const stageBeamGeom = new Map();
+    const stagePhysSmooth = new Map();
+    const stageDebugPools = {};
+    const stageDebugMarker = { x: 0, y: 0 };
+    let stageDebugFrame = 0;
+    window.__stageDebug = { blend: 0, pools: stageDebugPools, marker: null };
 
     function invalidateStageStatic() {
       stageStaticDirty = true;
@@ -4451,6 +4533,72 @@
       ctx.restore();
     }
 
+    // Floor mapping shared by the physical beams, pools and the Aim marker.
+    // u = 0 left .. 1 right, v = 0 back wall .. 1 audience.
+    function stageFloorPoint(u, v, W, H) {
+      const uc = aimClamp(Number(u) || 0, -0.15, 1.15);
+      const vc = aimClamp(Number(v) || 0, 0, 1.15);
+      return { x: uc * W, y: H * (0.72 + 0.24 * vc) };
+    }
+
+    // Targets outside the stage rectangle keep their position but lose up to
+    // 60% of the beam/pool alpha.
+    function stageFloorFade(u, v) {
+      const uc = Number(u);
+      const vc = Number(v);
+      let fade = 1;
+      if (Number.isFinite(uc)) {
+        if (uc < 0) fade = Math.min(fade, 1 - 0.6 * Math.min(1, -uc / 0.15));
+        else if (uc > 1) fade = Math.min(fade, 1 - 0.6 * Math.min(1, (uc - 1) / 0.15));
+      }
+      if (Number.isFinite(vc)) {
+        if (vc < 0) fade = Math.min(fade, 1 - 0.6 * Math.min(1, -vc / 0.15));
+        else if (vc > 1) fade = Math.min(fade, 1 - 0.6 * Math.min(1, (vc - 1) / 0.15));
+      }
+      return Math.max(0.4, fade);
+    }
+
+    function stagePhysicalTarget() {
+      if (stageBeamGeometry === "classic") return 0;
+      if (stageBeamGeometry === "physical") return 1;
+      return stageAim.mode && stageAim.mode !== "off" ? 1 : 0;
+    }
+
+    // Physical end point of one moving head: live bytes -> floor point, with a
+    // light exponential smoothing so 8-bit stepping does not jitter the pool.
+    function stagePhysicalGeometry(fx, pan, tilt, cx, originY, W, H, classicHalf, dt) {
+      const pt = aimFloorPoint(fx, pan, tilt);
+      const raw = stageFloorPoint(pt.u, pt.v, W, H);
+      let smooth = stagePhysSmooth.get(fx.id);
+      if (!smooth) {
+        smooth = { x: raw.x, y: raw.y };
+        stagePhysSmooth.set(fx.id, smooth);
+      }
+      const k = 1 - Math.exp(-Math.max(0, dt) / 70);
+      smooth.x += (raw.x - smooth.x) * k;
+      smooth.y += (raw.y - smooth.y) * k;
+      const trussHeight = aimClamp(
+        aimNumber(aimUi.cfg.truss_height_m, AIM_CONFIG_DEFAULTS.truss_height_m),
+        0.3,
+        30
+      );
+      let geom = stageBeamGeom.get(fx.id);
+      if (!geom) {
+        geom = { x: 0, y: 0, half: 0, fade: 1, angle: 0 };
+        stageBeamGeom.set(fx.id, geom);
+      }
+      geom.x = smooth.x;
+      geom.y = smooth.y;
+      geom.half = classicHalf * aimClamp(pt.throw_m / trussHeight, 0.5, 3);
+      geom.fade = stageFloorFade(pt.u, pt.v);
+      geom.angle = aimClamp(
+        Math.atan2(smooth.x - cx, smooth.y - originY),
+        -Math.PI / 3,
+        Math.PI / 3
+      );
+      return geom;
+    }
+
     function drawStageFrame(now) {
       if (!stageCtx || !stageView) return;
       const drawStart = performance.now();
@@ -4481,6 +4629,19 @@
       const quality = view.quality;
       const sortedTrusses = [...state.trusses].sort((a, b) => a.y - b.y);
 
+      // One eased variable drives the classic -> physical switch. At blend 0
+      // the classic geometry is used untouched, so Aim off keeps today's pixels.
+      const physDt = stagePhysLastAt > 0 ? Math.min(100, now - stagePhysLastAt) : 16;
+      stagePhysLastAt = now;
+      const physTarget = stagePhysicalTarget();
+      if (stagePhysBlend !== physTarget) {
+        const ease = 1 - Math.exp(-physDt / 450);
+        stagePhysBlend += (physTarget - stagePhysBlend) * ease;
+        if (Math.abs(physTarget - stagePhysBlend) < 0.002) stagePhysBlend = physTarget;
+      }
+      const blend = stagePhysBlend;
+      stageDebugFrame += 1;
+
       ctx.save();
       ctx.globalCompositeOperation = "lighter";
       for (const fx of sortedFixtures) {
@@ -4491,25 +4652,70 @@
         const dropDist = Math.max(60, targetFloorY - trussY);
         const washHalfSpread = Math.tan(((spreadDeg / 2) * Math.PI) / 180) * dropDist * 0.52;
         const { pan, tilt, r, g, b, intensity } = getFixtureTelemetry(fx);
-        if (intensity <= 0.01) continue;
-
         if (fx.mode === "MOVING") {
+          const originY = trussY + 20;
+          const beamHalfWidth = Math.max(14, washHalfSpread * 0.34);
+          let geom = null;
+          if (blend > 0) {
+            geom = stagePhysicalGeometry(fx, pan, tilt, cx, originY, W, H, beamHalfWidth, physDt);
+          } else {
+            stageBeamGeom.delete(fx.id);
+          }
+          if (intensity <= 0.01) continue;
           const panNorm = (pan - 128) / 127;
           const tiltNorm = tilt / 255;
           const panAngle = panNorm * (52 * Math.PI / 180);
           const targetY = targetFloorY - 12 + (tiltNorm - 0.5) * 34;
-          const originY = trussY + 20;
           const dy = Math.max(45, targetY - originY);
           const targetX = cx + Math.tan(panAngle) * dy;
-          const beamHalfWidth = Math.max(14, washHalfSpread * 0.34);
-          drawTaperedBeam(ctx, cx, originY, 7, targetX, targetY, beamHalfWidth, r, g, b, intensity);
-          if (quality !== "low") drawStagePool(ctx, targetX, targetY, beamHalfWidth, r, g, b, intensity);
+          let endX = targetX;
+          let endY = targetY;
+          let halfWidth = beamHalfWidth;
+          let fade = 1;
+          if (geom) {
+            endX = targetX + (geom.x - targetX) * blend;
+            endY = targetY + (geom.y - targetY) * blend;
+            halfWidth = beamHalfWidth + (geom.half - beamHalfWidth) * blend;
+            fade = 1 + (geom.fade - 1) * blend;
+          }
+          drawTaperedBeam(ctx, cx, originY, 7, endX, endY, halfWidth, r, g, b, intensity * fade);
+          if (quality !== "low") {
+            drawStagePool(ctx, endX, endY, halfWidth, r, g, b, intensity * fade);
+          }
+          let dbgPool = stageDebugPools[fx.id];
+          if (!dbgPool) {
+            dbgPool = { x: 0, y: 0, r: 0, frame: 0 };
+            stageDebugPools[fx.id] = dbgPool;
+          }
+          dbgPool.x = endX;
+          dbgPool.y = endY;
+          dbgPool.r = halfWidth;
+          dbgPool.frame = stageDebugFrame;
         } else {
+          if (intensity <= 0.01) continue;
           drawTaperedBeam(ctx, cx, trussY + 16, 12, cx, targetFloorY, washHalfSpread, r, g, b, intensity);
           if (quality !== "low") drawStagePool(ctx, cx, targetFloorY - 4, washHalfSpread, r, g, b, intensity);
         }
       }
       ctx.restore();
+
+      // Aim target marker on the floor (faint, static, no motion).
+      let markerPoint = null;
+      if (stageAim.mode && stageAim.mode !== "off") {
+        const marker = stageFloorPoint(stageAim.u, stageAim.v, W, H);
+        markerPoint = marker;
+        ctx.save();
+        ctx.strokeStyle = "rgba(125, 211, 252, 0.28)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.ellipse(marker.x, marker.y, 18, 18 * 0.26, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = "rgba(125, 211, 252, 0.24)";
+        ctx.beginPath();
+        ctx.arc(marker.x, marker.y, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
 
       ctx.save();
       for (const fx of sortedFixtures) {
@@ -4526,7 +4732,11 @@
 
         if (fx.mode === "MOVING") {
           const panNorm = (pan - 128) / 127;
-          const headAngle = panNorm * (48 * Math.PI / 180);
+          let headAngle = panNorm * (48 * Math.PI / 180);
+          if (blend > 0) {
+            const geom = stageBeamGeom.get(fx.id);
+            if (geom) headAngle = headAngle + (geom.angle - headAngle) * blend;
+          }
 
           ctx.strokeStyle = isSelected ? "#7dd3fc" : "#525266";
           ctx.lineWidth = 2.5;
@@ -4590,6 +4800,20 @@
       }
 
       const drawMs = performance.now() - drawStart;
+      const debug = window.__stageDebug;
+      if (debug) {
+        debug.blend = blend;
+        for (const id of Object.keys(stageDebugPools)) {
+          if (stageDebugPools[id].frame !== stageDebugFrame) delete stageDebugPools[id];
+        }
+        if (markerPoint) {
+          stageDebugMarker.x = markerPoint.x;
+          stageDebugMarker.y = markerPoint.y;
+          debug.marker = stageDebugMarker;
+        } else {
+          debug.marker = null;
+        }
+      }
       stageDrawMs = drawMs;
       stageDrawMsSum += drawMs;
       stageDrawMsN++;
@@ -4672,7 +4896,11 @@
     }
 
     function stageWantsFrames(now) {
-      return stageAllowed() && (!!state.audio_enabled || now < stageDemandUntil);
+      if (!stageAllowed()) return false;
+      // Keep drawing while the classic <-> physical blend eases, so switching
+      // Aim on or off never jumps.
+      if (stagePhysBlend !== stagePhysicalTarget()) return true;
+      return !!state.audio_enabled || now < stageDemandUntil;
     }
 
     function stageTick(now) {
@@ -5455,6 +5683,7 @@
     // ---- Studio tabs, preview settings, compact layout ----
     const LS_PREVIEW_FPS = "lc.previewFps.v1";
     const LS_PREVIEW_QUALITY = "lc.previewQuality.v1";
+    const LS_STAGE_GEOMETRY = "lc.stageBeamGeometry.v1";
     const LS_ACTIVE_TAB = "lc.activeTab.v1";
     const FPS_PRESET_VALUES = [15, 24, 30, 60];
     let previewFpsTarget = 30;
@@ -5490,6 +5719,8 @@
       if (typeof previewFpsTarget === "number") lastCustomFps = previewFpsTarget;
       const storedQuality = storageGet(LS_PREVIEW_QUALITY);
       previewQualityMode = ["auto", "high", "low"].includes(storedQuality) ? storedQuality : "auto";
+      const storedGeometry = storageGet(LS_STAGE_GEOMETRY);
+      stageBeamGeometry = ["auto", "physical", "classic"].includes(storedGeometry) ? storedGeometry : "auto";
     }
 
     window.addEventListener("storage", (event) => {
@@ -5514,6 +5745,12 @@
           stageLastDrawAt = 0;
           updatePreviewUi(performance.now(), true);
           startStageLoop();
+        }
+      } else if (event.key === LS_STAGE_GEOMETRY) {
+        if (["auto", "physical", "classic"].includes(event.newValue)) {
+          stageBeamGeometry = event.newValue;
+          syncGeometryControls();
+          requestStageDraw();
         }
       }
     });
@@ -5573,6 +5810,14 @@
       stageDrawTimes = [];
       updatePreviewUi(performance.now(), true);
       startStageLoop();
+    }
+
+    function setStageBeamGeometry(mode) {
+      if (!["auto", "physical", "classic"].includes(mode)) return;
+      stageBeamGeometry = mode;
+      storageSet(LS_STAGE_GEOMETRY, mode);
+      syncGeometryControls();
+      requestStageDraw();
     }
 
     function fpsControlHtml(container) {
@@ -5671,6 +5916,28 @@
       });
     }
 
+    function geometryControlHtml() {
+      return `
+        <div class="fps-options" role="radiogroup" aria-label="Stage beam geometry">
+          ${["auto", "physical", "classic"].map((mode) => `
+            <label class="fps-option">
+              <input type="radio" name="geometryGroup" value="${mode}" ${stageBeamGeometry === mode ? "checked" : ""} />
+              <span>${mode === "auto" ? "Auto" : mode === "physical" ? "Physical" : "Classic"}</span>
+            </label>
+          `).join("")}
+        </div>
+        <p class="hint">Physical follows the Aim calibration and each head's mount height. Auto uses it only while Aim is active.</p>
+      `;
+    }
+
+    function bindGeometryControl(container) {
+      if (!container) return;
+      container.addEventListener("change", (event) => {
+        const target = event.target;
+        if (target instanceof HTMLInputElement && target.type === "radio") setStageBeamGeometry(target.value);
+      });
+    }
+
     function syncPreviewControls() {
       const isPreset = typeof previewFpsTarget === "number" && FPS_PRESET_VALUES.includes(previewFpsTarget) && !previewFpsCustom;
       const isCustom = previewFpsCustom || (typeof previewFpsTarget === "number" && !FPS_PRESET_VALUES.includes(previewFpsTarget));
@@ -5701,9 +5968,18 @@
       });
     }
 
+    function syncGeometryControls() {
+      const host = document.getElementById("settingsGeometryControl");
+      if (!host) return;
+      host.querySelectorAll('input[type="radio"]').forEach((radio) => {
+        radio.checked = radio.value === stageBeamGeometry;
+      });
+    }
+
     function refreshPreviewSettingsUi() {
       syncPreviewControls();
       syncQualityControls();
+      syncGeometryControls();
       updatePreviewUi(performance.now(), true);
     }
 
@@ -5711,6 +5987,7 @@
       const stageHost = document.getElementById("stageFpsControl");
       const settingsHost = document.getElementById("settingsFpsControl");
       const qualityHost = document.getElementById("settingsQualityControl");
+      const geometryHost = document.getElementById("settingsGeometryControl");
       if (stageHost) {
         stageHost.innerHTML = fpsControlHtml(stageHost);
         bindFpsControl(stageHost);
@@ -5723,8 +6000,13 @@
         qualityHost.innerHTML = qualityControlHtml();
         bindQualityControl(qualityHost);
       }
+      if (geometryHost) {
+        geometryHost.innerHTML = geometryControlHtml();
+        bindGeometryControl(geometryHost);
+      }
       syncPreviewControls();
       syncQualityControls();
+      syncGeometryControls();
     }
 
     function previewHintText() {
@@ -6250,7 +6532,8 @@
       invert_pan: false,
       invert_tilt: false,
       plan_u: null,
-      plan_v: null
+      plan_v: null,
+      height_m: null
     };
     const AIM_SEND_INTERVAL_MS = 1000 / 30;
 
@@ -6292,6 +6575,13 @@
       return Number.isFinite(n) ? n : fallback;
     }
 
+    function aimOptionalHeight(value) {
+      if (value === null || value === undefined || typeof value === "boolean") return null;
+      if (typeof value === "string" && value.trim() === "") return null;
+      const n = Number(value);
+      return Number.isFinite(n) ? aimClamp(n, 0.3, 30) : null;
+    }
+
     function aimCalFor(fixture) {
       const raw = fixture && fixture.aim && typeof fixture.aim === "object" ? fixture.aim : {};
       return {
@@ -6302,7 +6592,8 @@
         invert_pan: raw.invert_pan === true,
         invert_tilt: raw.invert_tilt === true,
         plan_u: raw.plan_u === null || raw.plan_u === undefined ? null : aimClamp(aimNumber(raw.plan_u, 0.5), 0, 1),
-        plan_v: raw.plan_v === null || raw.plan_v === undefined ? null : aimClamp(aimNumber(raw.plan_v, 0.5), 0, 1)
+        plan_v: raw.plan_v === null || raw.plan_v === undefined ? null : aimClamp(aimNumber(raw.plan_v, 0.5), 0, 1),
+        height_m: aimOptionalHeight(raw.height_m)
       };
     }
 
@@ -6313,6 +6604,52 @@
       const truss = (state.trusses || []).find((item) => item.id === fixture.truss_id);
       const trussY = truss ? aimClamp(aimNumber(truss.y, 0.12), 0, 0.62) : null;
       return { u, v: trussY === null ? 0.15 : 0.10 + 0.40 * (trussY / 0.62) };
+    }
+
+    function aimInheritedHeight(fixture) {
+      const truss = fixture
+        ? (state.trusses || []).find((item) => item.id === fixture.truss_id)
+        : null;
+      const trussHeight = truss ? aimOptionalHeight(truss.height_m) : null;
+      if (trussHeight !== null) return trussHeight;
+      return aimClamp(
+        aimNumber(aimUi.cfg.truss_height_m, AIM_CONFIG_DEFAULTS.truss_height_m),
+        0.3,
+        30
+      );
+    }
+
+    function aimHeadHeight(fixture) {
+      const cal = aimCalFor(fixture);
+      return cal.height_m === null ? aimInheritedHeight(fixture) : cal.height_m;
+    }
+
+    function aimFloorPoint(fixture, pan, tilt) {
+      const cal = aimCalFor(fixture);
+      const head = aimPlanFor(fixture);
+      const height = aimHeadHeight(fixture);
+      const panByte = aimClamp(aimNumber(pan, 0), 0, 255);
+      const tiltByte = aimClamp(aimNumber(tilt, 0), 0, 255);
+      let panDeg = (panByte - cal.pan_center_byte) * (cal.pan_total_deg / 255);
+      if (cal.invert_pan) panDeg = -panDeg;
+      let tiltDeg = (cal.tilt_down_byte - tiltByte) * (cal.tilt_total_deg / 255);
+      if (cal.invert_tilt) tiltDeg = -tiltDeg;
+      if (tiltDeg < 0) {
+        panDeg += 180;
+        tiltDeg = -tiltDeg;
+      }
+      const tEff = Math.min(tiltDeg, 88);
+      const range = height * Math.tan((tEff * Math.PI) / 180);
+      const panRad = (panDeg * Math.PI) / 180;
+      const hx = (head.u - 0.5) * aimUi.cfg.stage_width_m;
+      const hz = head.v * aimUi.cfg.stage_depth_m;
+      return {
+        u: (hx + Math.sin(panRad) * range) / aimUi.cfg.stage_width_m + 0.5,
+        v: (hz + Math.cos(panRad) * range) / aimUi.cfg.stage_depth_m,
+        range_m: range,
+        throw_m: Math.hypot(range, height),
+        hit: tiltDeg < 88
+      };
     }
 
     function aimTrussPlanV(truss) {
@@ -6564,22 +6901,9 @@
     }
 
     function aimActualPoint(fixture) {
-      const cal = aimCalFor(fixture);
       const telemetry = getFixtureTelemetry(fixture);
-      const head = aimPlanFor(fixture);
-      const panSign = cal.invert_pan ? -1 : 1;
-      const tiltSign = cal.invert_tilt ? -1 : 1;
-      const panDeg = (telemetry.pan - cal.pan_center_byte) * (cal.pan_total_deg / 255) * panSign;
-      const tiltFromDown = (cal.tilt_down_byte - telemetry.tilt) * (cal.tilt_total_deg / 255) * tiltSign;
-      const tiltClamped = aimClamp(tiltFromDown, 0, 89.5);
-      const ground = aimUi.cfg.truss_height_m * Math.tan((tiltClamped * Math.PI) / 180);
-      const panRad = (panDeg * Math.PI) / 180;
-      const hx = (head.u - 0.5) * aimUi.cfg.stage_width_m;
-      const hz = head.v * aimUi.cfg.stage_depth_m;
-      return {
-        u: (hx + Math.sin(panRad) * ground) / aimUi.cfg.stage_width_m + 0.5,
-        v: (hz + Math.cos(panRad) * ground) / aimUi.cfg.stage_depth_m
-      };
+      const point = aimFloorPoint(fixture, telemetry.pan, telemetry.tilt);
+      return { u: point.u, v: point.v };
     }
 
     function aimPointPx(u, v) {
@@ -6818,6 +7142,19 @@
         if (document.activeElement !== invertTilt) invertTilt.checked = cal.invert_tilt;
         invertTilt.disabled = !fixture;
       }
+      const mount = document.getElementById("aimMountHeight");
+      if (mount) {
+        mount.placeholder = (fixture
+          ? aimInheritedHeight(fixture)
+          : aimNumber(aimUi.cfg.truss_height_m, AIM_CONFIG_DEFAULTS.truss_height_m)
+        ).toFixed(1);
+        if (document.activeElement !== mount) {
+          mount.value = cal.height_m === null || cal.height_m === undefined
+            ? ""
+            : String(cal.height_m);
+        }
+        mount.disabled = !fixture;
+      }
     }
 
     function aimCalChanged() {
@@ -6827,6 +7164,7 @@
       const tiltDown = document.getElementById("aimTiltDown");
       const panTotal = document.getElementById("aimPanTotal");
       const tiltTotal = document.getElementById("aimTiltTotal");
+      const mountHeight = document.getElementById("aimMountHeight");
       const invertPan = document.getElementById("aimInvertPan");
       const invertTilt = document.getElementById("aimInvertTilt");
       fixture.aim = {
@@ -6834,10 +7172,13 @@
         pan_center_byte: Math.round(aimClamp(aimNumber(panCenter && panCenter.value, 128), 0, 255)),
         tilt_down_byte: Math.round(aimClamp(aimNumber(tiltDown && tiltDown.value, 230), 0, 255)),
         pan_total_deg: Math.round(aimClamp(aimNumber(panTotal && panTotal.value, 540), 90, 1080)),
-        tilt_total_deg: Math.round(aimClamp(aimNumber(tiltTotal && tiltTotal.value, 270), 90, 540)),
-        invert_pan: !!(invertPan && invertPan.checked),
-        invert_tilt: !!(invertTilt && invertTilt.checked)
+        tilt_total_deg: Math.round(aimClamp(aimNumber(tiltTotal && tiltTotal.value, 270), 90, 540))
       };
+      const height = aimOptionalHeight(mountHeight && mountHeight.value);
+      if (height === null) delete fixture.aim.height_m;
+      else fixture.aim.height_m = Number(height.toFixed(3));
+      fixture.aim.invert_pan = !!(invertPan && invertPan.checked);
+      fixture.aim.invert_tilt = !!(invertTilt && invertTilt.checked);
       aimFillCalibrationInputs();
       pushAudioConfig();
     }
