@@ -993,6 +993,24 @@
     .fps-chip.is-warn { color: #fbbf24; border-color: rgba(245,158,11,0.55); }
     .fps-custom-option { gap: 4px; }
     .inspector-toggle { display: none; }
+    .inspector-drawer-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      flex: 0 0 auto;
+      padding: 2px 4px 2px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .inspector-auto-open {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .inspector-auto-open input { accent-color: var(--sky); }
 
     .stage-workbench {
       flex: 1 1 auto;
@@ -1269,6 +1287,10 @@
     }
     #aimCanvas { display: block; max-width: 100%; max-height: 100%; touch-action: none; border-radius: 4px; cursor: default; }
     #aimCanvas.is-aiming { cursor: crosshair; }
+    #aimCanvas.is-placing { cursor: move; }
+    .aim-cal-actions button[aria-pressed="true"] {
+      border-color: var(--sky); color: var(--text); background: rgba(14, 165, 233, 0.12);
+    }
     .aim-controls { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow-y: auto; padding-right: 2px; }
     .aim-mode {
       display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px;
@@ -1292,6 +1314,32 @@
     .aim-cal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 6px; }
     .aim-cal label.check { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); margin-top: 6px; }
     .aim-cal label.check input { accent-color: var(--sky); }
+    .aim-stage {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 8px 9px;
+    }
+    .aim-stage h3 {
+      margin: 0 0 6px; font-size: 11px; font-weight: 600; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .aim-stage-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+    .aim-stage-grid .ctrl-box { padding: 6px; }
+    .aim-live-row {
+      display: flex; justify-content: space-between; gap: 6px;
+      margin-top: 6px; font-size: 11px; color: var(--muted);
+    }
+    .aim-live-row .mono { color: var(--text); }
+    .aim-reach { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+    .aim-reach-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 6px; font-size: 11px; color: var(--muted);
+    }
+    .aim-reach-head button { padding: 3px 7px; font-size: 10.5px; min-height: 26px; }
+    .aim-reach-panel { margin-top: 6px; }
+    .aim-reach-warnings {
+      margin: 0 0 6px; padding-left: 16px;
+      color: var(--amber); font-size: 11px;
+    }
 
     @media (max-width: 900px) {
       .aim-layout { grid-template-columns: 1fr; grid-template-rows: minmax(220px, 1fr) auto; overflow-y: auto; }
@@ -1557,9 +1605,11 @@
         transform: translateX(105%);
         transition: transform 0.14s ease;
         box-shadow: none;
+        visibility: hidden;
       }
-      .stage-side.is-open { transform: translateX(0); }
+      .stage-side.is-open { transform: translateX(0); visibility: visible; }
       .inspector-toggle { display: inline-flex; }
+      .inspector-drawer-bar { display: flex; }
       .fps-popover { right: 12px; }
       .audio-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .settings-scroll { grid-template-columns: 1fr; }
@@ -1832,8 +1882,10 @@
       transform: translateX(105%);
       transition: transform 0.14s ease;
       border-radius: var(--radius);
+      visibility: hidden;
     }
-    body.layout-compact .stage-side.is-open { transform: translateX(0); }
+    body.layout-compact .stage-side.is-open { transform: translateX(0); visibility: visible; }
+    body.layout-compact .inspector-drawer-bar { display: flex; }
     body.layout-compact .fps-popover { top: 4px; right: 4px; bottom: 4px; max-height: none; }
     body.layout-compact .aim-panel > .section-head { padding: 4px 6px 0; }
     body.layout-compact .aim-panel > .section-head p { display: none; }
@@ -2081,6 +2133,15 @@
           </div>
 
           <aside id="stageSide" class="stage-side" aria-label="Fixture inspector and rig">
+            <div class="inspector-drawer-bar">
+              <label class="inspector-auto-open">
+                <input id="inspectorAutoOpen" type="checkbox" checked onchange="inspectorSetAutoOpen(this.checked)" />
+                Auto-open on select
+              </label>
+              <button id="inspectorCloseBtn" class="icon-btn" onclick="closeInspector()" title="Hide inspector" aria-label="Hide inspector">
+                <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+              </button>
+            </div>
             <details id="rigPanel" class="rig-panel" open>
               <summary>
                 <span class="rig-summary">
@@ -2182,7 +2243,7 @@
               <div id="aimCanvasWrap" class="aim-canvas-wrap">
                 <canvas id="aimCanvas" aria-label="Stage plan view for Aim mode"></canvas>
               </div>
-              <p class="hint">Click to aim every moving head. Follow mode tracks your cursor.</p>
+              <p id="aimHint" class="hint">Click to aim every moving head. Follow mode tracks your cursor.</p>
             </div>
 
             <aside class="aim-controls" aria-label="Aim settings">
@@ -2190,6 +2251,29 @@
                 <button type="button" data-aim-mode="off" class="is-active" aria-pressed="true" onclick="setAimMode('off')">Off</button>
                 <button type="button" data-aim-mode="click" aria-pressed="false" onclick="setAimMode('click')">Click</button>
                 <button type="button" data-aim-mode="follow" aria-pressed="false" onclick="setAimMode('follow')">Follow</button>
+              </div>
+
+              <div class="aim-stage">
+                <h3>Stage</h3>
+                <div class="aim-stage-grid">
+                  <div class="ctrl-box">
+                    <label for="aimStageWidth"><span>Width</span><span class="mono">m</span></label>
+                    <input id="aimStageWidth" type="number" min="0.5" max="100" step="0.1" value="8" onchange="aimStageChanged()" />
+                  </div>
+                  <div class="ctrl-box">
+                    <label for="aimStageDepth"><span>Depth</span><span class="mono">m</span></label>
+                    <input id="aimStageDepth" type="number" min="0.5" max="100" step="0.1" value="6" onchange="aimStageChanged()" />
+                  </div>
+                  <div class="ctrl-box">
+                    <label for="aimStageHeight"><span>Truss</span><span class="mono">m</span></label>
+                    <input id="aimStageHeight" type="number" min="0.5" max="30" step="0.1" value="4.5" onchange="aimStageChanged()" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="aim-cal-actions">
+                <button type="button" id="aimPlaceBtn" onclick="aimTogglePlaceHeads()" aria-pressed="false">Place heads</button>
+                <button type="button" onclick="aimResetHeadPosition()" title="Return the selected head to its truss position">Reset position</button>
               </div>
 
               <div class="ctrl-box">
@@ -2217,6 +2301,18 @@
                     <label for="aimTiltDown"><span>Tilt down</span></label>
                     <input id="aimTiltDown" type="number" min="0" max="255" step="1" value="230" onchange="aimCalChanged()" />
                   </div>
+                  <div class="ctrl-box">
+                    <label for="aimPanTotal"><span>Pan range</span><span class="mono">°</span></label>
+                    <input id="aimPanTotal" type="number" min="90" max="1080" step="1" value="540" onchange="aimCalChanged()" />
+                  </div>
+                  <div class="ctrl-box">
+                    <label for="aimTiltTotal"><span>Tilt range</span><span class="mono">°</span></label>
+                    <input id="aimTiltTotal" type="number" min="90" max="540" step="1" value="270" onchange="aimCalChanged()" />
+                  </div>
+                </div>
+                <div class="aim-live-row">
+                  <span>Live bytes</span>
+                  <span id="aimLiveBytes" class="mono">Pan —  Tilt —</span>
                 </div>
                 <label class="check"><input id="aimInvertPan" type="checkbox" onchange="aimCalChanged()" /> Invert pan</label>
                 <label class="check"><input id="aimInvertTilt" type="checkbox" onchange="aimCalChanged()" /> Invert tilt</label>
@@ -2224,7 +2320,21 @@
                   <button type="button" onclick="aimTestPoint('down')">Point straight down</button>
                   <button type="button" onclick="aimTestPoint('centre')">Point at stage centre</button>
                 </div>
-                <p class="hint">Defaults are a starting guess. Test with a real head.</p>
+                <p class="hint">Pan/tilt range defaults are a guess. Test with a real head.</p>
+                <div class="aim-reach">
+                  <div class="aim-reach-head">
+                    <span>Reach calibration</span>
+                    <button type="button" id="aimReachStartBtn" onclick="aimReachStart()">Start</button>
+                  </div>
+                  <div id="aimReachPanel" class="aim-reach-panel" hidden>
+                    <p id="aimReachStatus" class="hint"></p>
+                    <ul id="aimReachWarnings" class="aim-reach-warnings" hidden></ul>
+                    <div class="aim-cal-actions">
+                      <button type="button" onclick="aimReachCancel()">Cancel</button>
+                      <button type="button" id="aimReachApplyBtn" onclick="aimReachApply()" disabled>Apply</button>
+                    </div>
+                  </div>
+                </div>
               </details>
             </aside>
           </div>
@@ -3323,6 +3433,8 @@
           nodeUiOnGraphReply(msg);
         } else if (msg.type === "node_param") {
           nodeUiOnRemoteParam(msg);
+        } else if (msg.type === "aim_calibrate_result") {
+          aimReachResult(msg);
         } else if (msg.type === "snapshot") {
           const wasAudioEnabled = !!state.audio_enabled;
           state = { ...state, ...msg };
@@ -3848,7 +3960,7 @@
       renderTrussStrip();
       renderFixtureStrip();
       invalidateStageStatic();
-      openInspector();
+      if (inspectorAutoOpen) openInspector();
     }
 
     function addFixture(mode = "DRGBW") {
@@ -5739,23 +5851,51 @@
     });
 
     // ---- Inspector drawer ----
+    const INSPECTOR_AUTO_OPEN_KEY = "lc.inspectorAutoOpen";
+    const inspectorOverlayQuery = window.matchMedia("(max-width: 1099px)");
+    let inspectorAutoOpen = true;
+    let inspectorSwipe = null;
+
     function inspectorIsOverlay() {
-      return window.matchMedia("(max-width: 1099px)").matches;
+      return inspectorOverlayQuery.matches || document.body.classList.contains("layout-compact");
+    }
+
+    function inspectorSetHidden(hidden) {
+      const side = document.getElementById("stageSide");
+      if (!side) return;
+      if (hidden) {
+        side.setAttribute("inert", "");
+        side.setAttribute("aria-hidden", "true");
+      } else {
+        side.removeAttribute("inert");
+        side.removeAttribute("aria-hidden");
+      }
     }
 
     function openInspector() {
       if (!inspectorIsOverlay()) return;
       const side = document.getElementById("stageSide");
       const btn = document.getElementById("inspectorToggleBtn");
-      if (side) side.classList.add("is-open");
+      if (side) {
+        side.classList.add("is-open");
+        inspectorSetHidden(false);
+      }
       if (btn) btn.setAttribute("aria-expanded", "true");
     }
 
     function closeInspector() {
       const side = document.getElementById("stageSide");
       const btn = document.getElementById("inspectorToggleBtn");
-      if (side) side.classList.remove("is-open");
+      const overlay = inspectorIsOverlay();
+      const wasOpen = !!(side && side.classList.contains("is-open"));
+      if (side) {
+        side.classList.remove("is-open");
+        if (overlay) inspectorSetHidden(true);
+      }
       if (btn) btn.setAttribute("aria-expanded", "false");
+      if (wasOpen && overlay && btn) {
+        try { btn.focus({ preventScroll: true }); } catch (err) { btn.focus(); }
+      }
     }
 
     function toggleInspector() {
@@ -5763,6 +5903,93 @@
       if (!side) return;
       if (side.classList.contains("is-open")) closeInspector();
       else openInspector();
+    }
+
+    function inspectorSetAutoOpen(checked) {
+      inspectorAutoOpen = !!checked;
+      try {
+        localStorage.setItem(INSPECTOR_AUTO_OPEN_KEY, inspectorAutoOpen ? "1" : "0");
+      } catch (err) {}
+    }
+
+    function inspectorLoadAutoOpen() {
+      try {
+        const saved = localStorage.getItem(INSPECTOR_AUTO_OPEN_KEY);
+        inspectorAutoOpen = saved !== "0";
+      } catch (err) {
+        inspectorAutoOpen = true;
+      }
+      const box = document.getElementById("inspectorAutoOpen");
+      if (box) box.checked = inspectorAutoOpen;
+    }
+
+    function syncInspectorDrawer() {
+      const side = document.getElementById("stageSide");
+      const btn = document.getElementById("inspectorToggleBtn");
+      if (!side) return;
+      if (!inspectorIsOverlay()) {
+        side.classList.remove("is-open");
+        inspectorSetHidden(false);
+        if (btn) btn.setAttribute("aria-expanded", "false");
+        return;
+      }
+      const open = side.classList.contains("is-open");
+      inspectorSetHidden(!open);
+      if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+
+    function inspectorSwipeStart(event) {
+      if (!inspectorIsOverlay()) return;
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      const target = event.target;
+      if (target && target.closest && target.closest("input, select, textarea, button, summary, a, label")) return;
+      const side = document.getElementById("stageSide");
+      if (!side) return;
+      inspectorSwipe = {
+        id: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        atTop: side.scrollTop <= 0
+      };
+    }
+
+    function inspectorSwipeEnd(event) {
+      if (!inspectorSwipe || inspectorSwipe.id !== event.pointerId) return;
+      const swipe = inspectorSwipe;
+      inspectorSwipe = null;
+      const dx = event.clientX - swipe.x;
+      const dy = event.clientY - swipe.y;
+      if (dx > 60 && Math.abs(dy) < 45) closeInspector();
+      else if (dy > 60 && Math.abs(dx) < 45 && swipe.atTop) closeInspector();
+    }
+
+    function inspectorInit() {
+      inspectorLoadAutoOpen();
+      syncInspectorDrawer();
+      if (typeof inspectorOverlayQuery.addEventListener === "function") {
+        inspectorOverlayQuery.addEventListener("change", syncInspectorDrawer);
+      } else if (typeof inspectorOverlayQuery.addListener === "function") {
+        inspectorOverlayQuery.addListener(syncInspectorDrawer);
+      }
+      const side = document.getElementById("stageSide");
+      if (side) {
+        side.addEventListener("pointerdown", inspectorSwipeStart);
+        side.addEventListener("pointerup", inspectorSwipeEnd);
+        side.addEventListener("pointercancel", () => { inspectorSwipe = null; });
+      }
+      document.addEventListener("pointerup", inspectorSwipeEnd);
+      document.addEventListener("pointercancel", () => { inspectorSwipe = null; });
+      // Capture so a drawer close happens before the canvas starts a fixture
+      // drag; a fixture selection can then re-open it when auto-open is on.
+      document.addEventListener("pointerdown", (event) => {
+        if (!inspectorIsOverlay()) return;
+        const panel = document.getElementById("stageSide");
+        const toggle = document.getElementById("inspectorToggleBtn");
+        if (!panel || !panel.classList.contains("is-open")) return;
+        const target = event.target;
+        if (panel.contains(target) || (toggle && toggle.contains(target))) return;
+        closeInspector();
+      }, true);
     }
 
     // ---- Tab routing (hash + remembered last tab) ----
@@ -5972,6 +6199,7 @@
     function updateCompactLayout() {
       const compact = DOCK_FORCED || compactHeightQuery.matches || compactSlitQuery.matches;
       document.body.classList.toggle("layout-compact", compact);
+      syncInspectorDrawer();
       positionTabIndicator(false);
       if (activeTab === "stage") {
         measureStage(true);
@@ -6044,6 +6272,10 @@
       lastSentKey: "",
       draws: 0,
       pointerDown: false,
+      placeHeads: false,
+      placeDrag: null,
+      reach: null,
+      lastReadout: "",
       ripples: [],
       trail: [],
       calFixtureId: null,
@@ -6106,6 +6338,15 @@
       const speed = document.getElementById("aimMaxSpeed");
       if (glide) glide.value = String(aimUi.cfg.glide_sec);
       if (speed) speed.value = String(aimUi.cfg.max_speed_deg_s);
+      const stageFields = [
+        ["aimStageWidth", aimUi.cfg.stage_width_m],
+        ["aimStageDepth", aimUi.cfg.stage_depth_m],
+        ["aimStageHeight", aimUi.cfg.truss_height_m]
+      ];
+      for (const [id, value] of stageFields) {
+        const input = document.getElementById(id);
+        if (input && document.activeElement !== input) input.value = String(value);
+      }
       aimSyncConfigLabels();
       aimResize();
     }
@@ -6136,6 +6377,27 @@
       });
     }
 
+    function aimStageChanged() {
+      const width = document.getElementById("aimStageWidth");
+      const depth = document.getElementById("aimStageDepth");
+      const height = document.getElementById("aimStageHeight");
+      aimUi.cfg.stage_width_m = aimClamp(aimNumber(width && width.value, AIM_CONFIG_DEFAULTS.stage_width_m), 0.5, 100);
+      aimUi.cfg.stage_depth_m = aimClamp(aimNumber(depth && depth.value, AIM_CONFIG_DEFAULTS.stage_depth_m), 0.5, 100);
+      aimUi.cfg.truss_height_m = aimClamp(aimNumber(height && height.value, AIM_CONFIG_DEFAULTS.truss_height_m), 0.5, 30);
+      if (width) width.value = String(aimUi.cfg.stage_width_m);
+      if (depth) depth.value = String(aimUi.cfg.stage_depth_m);
+      if (height) height.value = String(aimUi.cfg.truss_height_m);
+      aimResize();
+      sendMsg({
+        type: "update_audio_config",
+        aim: {
+          stage_width_m: aimUi.cfg.stage_width_m,
+          stage_depth_m: aimUi.cfg.stage_depth_m,
+          truss_height_m: aimUi.cfg.truss_height_m
+        }
+      });
+    }
+
     function aimApplySnapshot(snapshot) {
       if (!snapshot || typeof snapshot !== "object") return;
       aimUi.mode = ["off", "click", "follow"].includes(snapshot.mode) ? snapshot.mode : "off";
@@ -6156,7 +6418,9 @@
     }
 
     function aimUpdateCursor() {
-      if (aimUi.canvas) aimUi.canvas.classList.toggle("is-aiming", aimUi.mode !== "off");
+      if (!aimUi.canvas) return;
+      aimUi.canvas.classList.toggle("is-placing", aimUi.placeHeads);
+      aimUi.canvas.classList.toggle("is-aiming", !aimUi.placeHeads && (aimUi.mode !== "off" || !!aimUi.reach));
     }
 
     function aimSendNow() {
@@ -6230,19 +6494,25 @@
       if (aimUi.mode !== "off") aimQueueSend();
     }
 
-    function aimTargetFromEvent(event, ripple) {
+    function aimUvFromEvent(event) {
       const rect = aimUi.canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      aimSetTarget(
-        (event.clientX - rect.left) / rect.width,
-        (event.clientY - rect.top) / rect.height,
-        ripple
-      );
+      if (!rect.width || !rect.height) return null;
+      return {
+        u: aimClamp((event.clientX - rect.left) / rect.width, 0, 1),
+        v: aimClamp((event.clientY - rect.top) / rect.height, 0, 1)
+      };
+    }
+
+    function aimTargetFromEvent(event, ripple) {
+      const point = aimUvFromEvent(event);
+      if (!point) return;
+      aimSetTarget(point.u, point.v, ripple);
     }
 
     function aimTabActivated() {
       aimInit();
       aimRenderCalibration();
+      aimUpdateHint();
       aimResize();
       aimStartLoop();
     }
@@ -6496,6 +6766,8 @@
       } else {
         aimUi.ripples = [];
       }
+
+      aimUpdateLiveBytes();
     }
 
     function aimRenderCalibration() {
@@ -6515,6 +6787,7 @@
       select.value = aimUi.calFixtureId || "";
       select.disabled = movers.length === 0;
       aimFillCalibrationInputs();
+      aimReachUpdateUi();
     }
 
     function aimFillCalibrationInputs() {
@@ -6522,7 +6795,9 @@
       const cal = fixture ? aimCalFor(fixture) : AIM_CAL_DEFAULTS;
       const fields = [
         ["aimPanCenter", cal.pan_center_byte],
-        ["aimTiltDown", cal.tilt_down_byte]
+        ["aimTiltDown", cal.tilt_down_byte],
+        ["aimPanTotal", cal.pan_total_deg],
+        ["aimTiltTotal", cal.tilt_total_deg]
       ];
       for (const [id, value] of fields) {
         const input = document.getElementById(id);
@@ -6550,12 +6825,16 @@
       if (!fixture) return;
       const panCenter = document.getElementById("aimPanCenter");
       const tiltDown = document.getElementById("aimTiltDown");
+      const panTotal = document.getElementById("aimPanTotal");
+      const tiltTotal = document.getElementById("aimTiltTotal");
       const invertPan = document.getElementById("aimInvertPan");
       const invertTilt = document.getElementById("aimInvertTilt");
       fixture.aim = {
         ...(fixture.aim && typeof fixture.aim === "object" ? fixture.aim : {}),
         pan_center_byte: Math.round(aimClamp(aimNumber(panCenter && panCenter.value, 128), 0, 255)),
         tilt_down_byte: Math.round(aimClamp(aimNumber(tiltDown && tiltDown.value, 230), 0, 255)),
+        pan_total_deg: Math.round(aimClamp(aimNumber(panTotal && panTotal.value, 540), 90, 1080)),
+        tilt_total_deg: Math.round(aimClamp(aimNumber(tiltTotal && tiltTotal.value, 270), 90, 540)),
         invert_pan: !!(invertPan && invertPan.checked),
         invert_tilt: !!(invertTilt && invertTilt.checked)
       };
@@ -6580,6 +6859,216 @@
       }
     }
 
+    function aimUpdateHint() {
+      const hint = document.getElementById("aimHint");
+      if (!hint) return;
+      if (aimUi.reach) hint.textContent = "Reach calibration is running. Follow the steps in Calibrate.";
+      else if (aimUi.placeHeads) hint.textContent = "Drag a moving head on the plan to set its position.";
+      else hint.textContent = "Click to aim every moving head. Follow mode tracks your cursor.";
+    }
+
+    function aimHeadAtEvent(event) {
+      const point = aimUvFromEvent(event);
+      if (!point) return null;
+      let best = null;
+      let bestDist = 28;
+      for (const fx of (state.fixtures || []).filter((item) => item.mode === "MOVING")) {
+        const head = aimPlanFor(fx);
+        const dist = Math.hypot((point.u - head.u) * aimUi.w, (point.v - head.v) * aimUi.h);
+        if (dist < bestDist) {
+          best = fx;
+          bestDist = dist;
+        }
+      }
+      return best || aimSelectedFixture();
+    }
+
+    function aimPlaceMove(event) {
+      if (!aimUi.placeDrag) return;
+      const fixture = (state.fixtures || []).find((fx) => fx.id === aimUi.placeDrag);
+      const point = aimUvFromEvent(event);
+      if (!fixture || !point) return;
+      fixture.aim = {
+        ...(fixture.aim && typeof fixture.aim === "object" ? fixture.aim : {}),
+        plan_u: Number(point.u.toFixed(4)),
+        plan_v: Number(point.v.toFixed(4))
+      };
+    }
+
+    function aimTogglePlaceHeads() {
+      if (!aimUi.placeHeads && aimUi.reach) aimReachCancel();
+      aimUi.placeHeads = !aimUi.placeHeads;
+      aimUi.placeDrag = null;
+      const btn = document.getElementById("aimPlaceBtn");
+      if (btn) {
+        btn.classList.toggle("is-active", aimUi.placeHeads);
+        btn.setAttribute("aria-pressed", aimUi.placeHeads ? "true" : "false");
+      }
+      aimUpdateCursor();
+      aimUpdateHint();
+    }
+
+    function aimResetHeadPosition() {
+      const fixture = aimSelectedFixture();
+      if (!fixture) return;
+      fixture.aim = {
+        ...(fixture.aim && typeof fixture.aim === "object" ? fixture.aim : {}),
+        plan_u: null,
+        plan_v: null
+      };
+      pushAudioConfig();
+    }
+
+    function aimReachSetStatus(text) {
+      const status = document.getElementById("aimReachStatus");
+      if (status) status.textContent = text;
+    }
+
+    function aimReachRenderWarnings(warnings) {
+      const list = document.getElementById("aimReachWarnings");
+      if (!list) return;
+      list.innerHTML = "";
+      if (!Array.isArray(warnings) || warnings.length === 0) {
+        list.hidden = true;
+        return;
+      }
+      list.hidden = false;
+      for (const warning of warnings) {
+        const item = document.createElement("li");
+        item.textContent = String(warning);
+        list.appendChild(item);
+      }
+    }
+
+    function aimReachUpdateUi() {
+      const panel = document.getElementById("aimReachPanel");
+      const start = document.getElementById("aimReachStartBtn");
+      const apply = document.getElementById("aimReachApplyBtn");
+      const reach = aimUi.reach;
+      if (panel) panel.hidden = !reach;
+      if (start) start.disabled = !aimSelectedFixture() || (!!reach && reach.step !== "done");
+      if (!reach) {
+        if (apply) apply.disabled = true;
+        aimReachRenderWarnings([]);
+        aimUpdateHint();
+        return;
+      }
+      if (apply) apply.disabled = !(reach.step === "review" && reach.result && reach.result.ok);
+      aimUpdateHint();
+    }
+
+    function aimReachStart() {
+      const fixture = aimSelectedFixture();
+      if (!fixture) return;
+      if (aimUi.placeHeads) aimTogglePlaceHeads();
+      if (aimUi.reach && aimUi.reach.step !== "done") return;
+      aimUi.reach = {
+        fixtureId: fixture.id,
+        step: "target",
+        target: null,
+        observed: null,
+        result: null
+      };
+      aimReachRenderWarnings([]);
+      aimReachSetStatus("Step 1 of 4: click the point where the beam should land.");
+      aimReachUpdateUi();
+      aimUpdateCursor();
+    }
+
+    function aimReachCancel() {
+      aimUi.reach = null;
+      aimReachSetStatus("");
+      aimReachUpdateUi();
+      aimUpdateCursor();
+    }
+
+    function aimReachTarget(u, v) {
+      if (!aimUi.reach || aimUi.reach.step !== "target") return;
+      aimUi.reach.target = { u, v };
+      if (aimUi.mode === "off") setAimMode("click");
+      aimSetTarget(u, v, true);
+      aimQueueSend(true);
+      aimUi.reach.step = "observed";
+      aimReachSetStatus("Step 2 of 4: wait for the beam to settle, then click where it actually landed.");
+      aimReachUpdateUi();
+    }
+
+    function aimReachObserved(u, v) {
+      if (!aimUi.reach || aimUi.reach.step !== "observed" || !aimUi.reach.target) return;
+      aimUi.reach.observed = { u, v };
+      aimUi.reach.step = "review";
+      aimUi.reach.result = null;
+      aimReachSetStatus("Step 3 of 4: solving the reach scales...");
+      aimReachUpdateUi();
+      const sent = sendMsg({
+        type: "aim_calibrate",
+        fixture_id: aimUi.reach.fixtureId,
+        target_u: aimUi.reach.target.u,
+        target_v: aimUi.reach.target.v,
+        observed_u: u,
+        observed_v: v
+      });
+      if (!sent) aimReachSetStatus("Step 3 of 4: not connected, so the scales were not solved.");
+    }
+
+    function aimReachResult(msg) {
+      const reach = aimUi.reach;
+      if (!reach || reach.step !== "review" || String(msg.fixture_id) !== String(reach.fixtureId)) return;
+      const fixture = (state.fixtures || []).find((fx) => fx.id === reach.fixtureId);
+      const current = fixture ? aimCalFor(fixture) : AIM_CAL_DEFAULTS;
+      reach.result = {
+        ok: !!msg.ok,
+        pan_total_deg: aimClamp(aimNumber(msg.pan_total_deg, current.pan_total_deg), 90, 1080),
+        tilt_total_deg: aimClamp(aimNumber(msg.tilt_total_deg, current.tilt_total_deg), 90, 540),
+        warnings: Array.isArray(msg.warnings) ? msg.warnings.map(String) : []
+      };
+      aimReachRenderWarnings(reach.result.warnings);
+      if (reach.result.ok) {
+        aimReachSetStatus(
+          `Step 3 of 4: review pan ${reach.result.pan_total_deg.toFixed(1)}°, ` +
+          `tilt ${reach.result.tilt_total_deg.toFixed(1)}°. Apply when it looks right.`
+        );
+      } else {
+        aimReachSetStatus("Step 3 of 4: the scales could not be solved. Fix the warnings and try again.");
+      }
+      aimReachUpdateUi();
+    }
+
+    function aimReachApply() {
+      const reach = aimUi.reach;
+      if (!reach || reach.step !== "review" || !reach.result || !reach.result.ok) return;
+      const fixture = (state.fixtures || []).find((fx) => fx.id === reach.fixtureId);
+      if (!fixture) return;
+      fixture.aim = {
+        ...(fixture.aim && typeof fixture.aim === "object" ? fixture.aim : {}),
+        pan_total_deg: reach.result.pan_total_deg,
+        tilt_total_deg: reach.result.tilt_total_deg
+      };
+      aimFillCalibrationInputs();
+      pushAudioConfig();
+      reach.step = "done";
+      aimReachSetStatus(
+        `Step 4 of 4: applied pan ${reach.result.pan_total_deg.toFixed(1)}°, ` +
+        `tilt ${reach.result.tilt_total_deg.toFixed(1)}°. Aim at a new mark to check.`
+      );
+      aimReachUpdateUi();
+    }
+
+    function aimUpdateLiveBytes() {
+      const el = document.getElementById("aimLiveBytes");
+      if (!el) return;
+      const fixture = aimSelectedFixture();
+      let text = "Pan —  Tilt —";
+      if (fixture) {
+        const telemetry = getFixtureTelemetry(fixture);
+        text = `Pan ${telemetry.pan}  Tilt ${telemetry.tilt}`;
+      }
+      if (text !== aimUi.lastReadout) {
+        aimUi.lastReadout = text;
+        el.textContent = text;
+      }
+    }
+
     function aimInit() {
       if (aimUi.canvas) return;
       aimUi.canvas = document.getElementById("aimCanvas");
@@ -6592,6 +7081,26 @@
 
       const canvas = aimUi.canvas;
       canvas.addEventListener("pointerdown", (event) => {
+        if (aimUi.reach) {
+          if (aimUi.reach.step !== "target" && aimUi.reach.step !== "observed") return;
+          const point = aimUvFromEvent(event);
+          if (!point) return;
+          event.preventDefault();
+          if (aimUi.reach.step === "target") aimReachTarget(point.u, point.v);
+          else aimReachObserved(point.u, point.v);
+          return;
+        }
+        if (aimUi.placeHeads) {
+          event.preventDefault();
+          const fixture = aimHeadAtEvent(event);
+          if (!fixture) return;
+          aimUi.calFixtureId = fixture.id;
+          aimRenderCalibration();
+          aimUi.placeDrag = fixture.id;
+          try { canvas.setPointerCapture(event.pointerId); } catch (err) {}
+          aimPlaceMove(event);
+          return;
+        }
         if (aimUi.mode === "off") return;
         event.preventDefault();
         aimUi.pointerDown = true;
@@ -6599,18 +7108,33 @@
         aimTargetFromEvent(event, true);
       });
       canvas.addEventListener("pointermove", (event) => {
+        if (aimUi.placeDrag) {
+          event.preventDefault();
+          aimPlaceMove(event);
+          return;
+        }
+        if (aimUi.reach) return;
         if (aimUi.mode === "follow" || (aimUi.mode === "click" && aimUi.pointerDown)) {
           event.preventDefault();
           aimTargetFromEvent(event, false);
         }
       });
       canvas.addEventListener("pointerup", (event) => {
+        if (aimUi.placeDrag) {
+          aimUi.placeDrag = null;
+          pushAudioConfig();
+          return;
+        }
         if (!aimUi.pointerDown) return;
         aimUi.pointerDown = false;
         aimTargetFromEvent(event, false);
         aimQueueSend(true);
       });
       canvas.addEventListener("pointercancel", () => {
+        if (aimUi.placeDrag) {
+          aimUi.placeDrag = null;
+          pushAudioConfig();
+        }
         aimUi.pointerDown = false;
         aimQueueSend(true);
       });
@@ -6629,6 +7153,7 @@
       aimSyncModeButtons();
       aimUpdateCursor();
       aimRenderCalibration();
+      aimUpdateHint();
       aimResize();
     }
 
@@ -9588,6 +10113,7 @@
     loadPreviewSettings();
     buildPreviewControls();
     if (!PAGE_FADERS_MODE) initStageCanvas();
+    inspectorInit();
     updateCompactLayout();
     eqInit();
     initTabs();

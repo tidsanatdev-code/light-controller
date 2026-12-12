@@ -94,6 +94,185 @@ class GeometryTests(unittest.TestCase):
         self.assertAlmostEqual(aim.plan_position(no_truss, TRUSSES, DEFAULT_CFG)[1], 0.15)
 
 
+def floor_point_from_bytes(head, pan_byte, tilt_byte, cfg, cal):
+    """Forward kinematics used to fabricate a measured landing in tests."""
+    pan_sign = -1.0 if cal["invert_pan"] else 1.0
+    tilt_sign = -1.0 if cal["invert_tilt"] else 1.0
+    pan_deg = pan_sign * (pan_byte - cal["pan_center_byte"]) * cal["pan_total_deg"] / 255.0
+    tilt_deg = tilt_sign * (cal["tilt_down_byte"] - tilt_byte) * cal["tilt_total_deg"] / 255.0
+    ground = cfg["truss_height_m"] * math.tan(math.radians(tilt_deg))
+    pan_rad = math.radians(pan_deg)
+    hx = (head[0] - 0.5) * cfg["stage_width_m"]
+    hz = head[1] * cfg["stage_depth_m"]
+    return (
+        (hx + math.sin(pan_rad) * ground) / cfg["stage_width_m"] + 0.5,
+        (hz + math.cos(pan_rad) * ground) / cfg["stage_depth_m"],
+    )
+
+
+class ScaleSolveTests(unittest.TestCase):
+    CFG = aim.normalize_config({
+        "stage_width_m": 10.0,
+        "stage_depth_m": 8.0,
+        "truss_height_m": 5.0,
+    })
+
+    def test_round_trip_recovers_true_scales_within_one_percent(self):
+        head = (0.5, 0.2)
+        target = (0.75, 0.7)
+        current = aim.normalize_calibration({
+            "pan_total_deg": 540,
+            "tilt_total_deg": 270,
+        })
+        true_cal = aim.normalize_calibration({
+            "pan_total_deg": 720,
+            "tilt_total_deg": 180,
+        })
+        pan_byte, tilt_byte = aim.aim_bytes(head, target, current, self.CFG)
+        observed = floor_point_from_bytes(head, pan_byte, tilt_byte, self.CFG, true_cal)
+
+        result = aim.solve_scales(head, self.CFG, current, target, observed)
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["warnings"], [])
+        self.assertAlmostEqual(
+            result["pan_total_deg"], 720.0, delta=720.0 * 0.01
+        )
+        self.assertAlmostEqual(
+            result["tilt_total_deg"], 180.0, delta=180.0 * 0.01
+        )
+
+        corrected = aim.normalize_calibration({
+            "pan_total_deg": result["pan_total_deg"],
+            "tilt_total_deg": result["tilt_total_deg"],
+        })
+        pan_byte, tilt_byte = aim.aim_bytes(head, target, corrected, self.CFG)
+        landed = floor_point_from_bytes(head, pan_byte, tilt_byte, self.CFG, true_cal)
+        self.assertAlmostEqual(landed[0], target[0], delta=0.01)
+        self.assertAlmostEqual(landed[1], target[1], delta=0.01)
+
+    def test_small_byte_offsets_warn_and_keep_current_scales(self):
+        head = (0.5, 0.2)
+        target = (0.5, 0.2)
+        current = aim.normalize_calibration({})
+        result = aim.solve_scales(head, self.CFG, current, target, target)
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["pan_total_deg"], current["pan_total_deg"])
+        self.assertEqual(result["tilt_total_deg"], current["tilt_total_deg"])
+        self.assertGreaterEqual(len(result["warnings"]), 2)
+        self.assertIn("byte offset", " ".join(result["warnings"]))
+
+    def test_invalid_numbers_are_rejected_without_crashing(self):
+        head = (0.5, 0.2)
+        current = aim.normalize_calibration({})
+        bad_values = (float("nan"), float("inf"), "0.5", None, True)
+        for bad in bad_values:
+            result = aim.solve_scales(head, self.CFG, current, (bad, 0.5), (0.7, 0.7))
+            self.assertFalse(result["ok"], bad)
+            self.assertTrue(result["warnings"], bad)
+            self.assertEqual(result["pan_total_deg"], current["pan_total_deg"])
+
+    def test_reversed_pan_measurement_warns_about_inversion(self):
+        head = (0.5, 0.2)
+        target = (0.75, 0.7)
+        mirrored = (0.25, 0.7)
+        current = aim.normalize_calibration({
+            "pan_total_deg": 540,
+            "tilt_total_deg": 270,
+        })
+        result = aim.solve_scales(head, self.CFG, current, target, mirrored)
+
+        self.assertFalse(result["ok"])
+        self.assertIn("Invert pan", " ".join(result["warnings"]))
+        self.assertGreaterEqual(result["pan_total_deg"], aim.PAN_SCALE_MIN)
+        self.assertLessEqual(result["pan_total_deg"], aim.PAN_SCALE_MAX)
+        self.assertGreaterEqual(result["tilt_total_deg"], aim.TILT_SCALE_MIN)
+        self.assertLessEqual(result["tilt_total_deg"], aim.TILT_SCALE_MAX)
+
+    def test_solved_scales_are_clamped_to_physical_limits(self):
+        head = (0.5, 0.2)
+        target = (0.75, 0.7)
+        observed = (5.0, -35.0)
+        current = aim.normalize_calibration({
+            "pan_total_deg": 540,
+            "tilt_total_deg": 270,
+        })
+        result = aim.solve_scales(head, self.CFG, current, target, observed)
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["pan_total_deg"], aim.PAN_SCALE_MAX)
+        self.assertEqual(result["tilt_total_deg"], aim.TILT_SCALE_MAX)
+        self.assertIn("clamped", " ".join(result["warnings"]))
+
+    def test_solve_scales_does_not_mutate_inputs(self):
+        head = (0.5, 0.2)
+        target = (0.75, 0.7)
+        cfg = dict(self.CFG)
+        cal = aim.normalize_calibration({})
+        result = aim.solve_scales(head, cfg, cal, target, (0.9, 0.9))
+        self.assertIsInstance(result, dict)
+        self.assertEqual(cfg, self.CFG)
+        self.assertEqual(cal, aim.normalize_calibration({}))
+
+
+class AimCalibrateReplyTests(unittest.TestCase):
+    def test_reply_shape_and_read_only_behaviour(self):
+        fixture = next(fx for fx in app.state.fixtures if fx.get("mode") == "MOVING")
+        cfg = app.state.aim_config
+        head = aim.plan_position(fixture, app.state.trusses, cfg)
+        current = aim.normalize_calibration(fixture.get("aim"))
+        true_cal = aim.normalize_calibration({
+            **current,
+            "pan_total_deg": 360,
+            "tilt_total_deg": 180,
+        })
+        target = (0.7, 0.65)
+        pan_byte, tilt_byte = aim.aim_bytes(head, target, current, cfg)
+        observed = floor_point_from_bytes(head, pan_byte, tilt_byte, cfg, true_cal)
+
+        before = (
+            repr(app.state.fixtures),
+            repr(app.state.aim_config),
+            repr(app.state.trusses),
+        )
+        reply = app.aim_calibrate_reply({
+            "fixture_id": fixture["id"],
+            "target_u": target[0],
+            "target_v": target[1],
+            "observed_u": observed[0],
+            "observed_v": observed[1],
+        })
+        after = (
+            repr(app.state.fixtures),
+            repr(app.state.aim_config),
+            repr(app.state.trusses),
+        )
+
+        self.assertEqual(reply["type"], "aim_calibrate_result")
+        self.assertEqual(reply["fixture_id"], fixture["id"])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(
+            set(reply),
+            {
+                "type",
+                "ok",
+                "fixture_id",
+                "pan_total_deg",
+                "tilt_total_deg",
+                "warnings",
+            },
+        )
+        self.assertAlmostEqual(reply["pan_total_deg"], 360.0, delta=3.6)
+        self.assertAlmostEqual(reply["tilt_total_deg"], 180.0, delta=1.8)
+        self.assertEqual(before, after)
+
+    def test_unknown_or_non_moving_fixture_is_rejected(self):
+        reply = app.aim_calibrate_reply({"fixture_id": "missing"})
+        self.assertFalse(reply["ok"])
+        self.assertTrue(reply["warnings"])
+
+
 class SmootherTests(unittest.TestCase):
     def test_speed_cap_is_never_exceeded(self):
         smoother = aim.AimSmoother(0.0, 0.0)

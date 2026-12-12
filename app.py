@@ -2397,6 +2397,42 @@ def get_full_snapshot() -> dict[str, Any]:
     }
 
 
+def aim_calibrate_reply(msg: dict[str, Any]) -> dict[str, Any]:
+    """Build the read-only reply for a measured reach calibration."""
+    fixture_id = msg.get("fixture_id")
+    fixture = None
+    for item in state.fixtures:
+        if str(item.get("id")) == str(fixture_id):
+            fixture = item
+            break
+    if fixture is None or str(fixture.get("mode", "")).upper() != "MOVING":
+        return {
+            "type": "aim_calibrate_result",
+            "ok": False,
+            "fixture_id": fixture_id,
+            "pan_total_deg": None,
+            "tilt_total_deg": None,
+            "warnings": ["Unknown moving head."],
+        }
+
+    head = aim.plan_position(fixture, state.trusses, state.aim_config)
+    result = aim.solve_scales(
+        head,
+        state.aim_config,
+        aim.normalize_calibration(fixture.get("aim")),
+        (msg.get("target_u"), msg.get("target_v")),
+        (msg.get("observed_u"), msg.get("observed_v")),
+    )
+    return {
+        "type": "aim_calibrate_result",
+        "ok": result["ok"],
+        "fixture_id": fixture.get("id"),
+        "pan_total_deg": result["pan_total_deg"],
+        "tilt_total_deg": result["tilt_total_deg"],
+        "warnings": result["warnings"],
+    }
+
+
 def apply_preset(name: str) -> bool:
     preset = state.presets.get(name)
     if not preset:
@@ -2696,6 +2732,10 @@ async def dashboard_ws(ws: WebSocket):
             elif mtype == "set_aim":
                 # Validation lives in AimState: bad input is ignored, never fatal.
                 state.aim.set(msg.get("mode"), msg.get("u"), msg.get("v"))
+
+            elif mtype == "aim_calibrate":
+                # Read-only: solve and reply, never touch the fixture or config.
+                await ws.send_text(json.dumps(aim_calibrate_reply(msg)))
 
             elif mtype == "set_spectrum":
                 enabled = msg.get("enabled")

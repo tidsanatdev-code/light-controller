@@ -155,6 +155,153 @@ def aim_bytes(
     return _clamp(pan_byte, 0.0, 255.0), _clamp(tilt_byte, 0.0, 255.0)
 
 
+PAN_SCALE_MIN = 90.0
+PAN_SCALE_MAX = 1080.0
+TILT_SCALE_MIN = 90.0
+TILT_SCALE_MAX = 540.0
+MIN_SCALE_BYTE_OFFSET = 10.0
+
+
+def _valid_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _valid_pair(value: Any) -> bool:
+    return (
+        isinstance(value, (list, tuple))
+        and len(value) == 2
+        and _valid_number(value[0])
+        and _valid_number(value[1])
+    )
+
+
+def solve_scales(
+    head_pos: Any,
+    cfg: dict[str, Any] | None,
+    cal: dict[str, Any] | None,
+    target_uv: Any,
+    observed_uv: Any,
+) -> dict[str, Any]:
+    """Estimate pan/tilt degrees-per-255 from one measured landing.
+
+    The target was commanded with the current calibration; ``observed_uv`` is
+    where the beam actually landed.  The ratio of the measured direction to
+    the commanded direction corrects the full-range angles.  This is pure: it
+    never writes a fixture and returns the current scales when a measurement
+    cannot be trusted.
+    """
+    active_cfg = normalize_config(cfg)
+    active_cal = normalize_calibration(cal)
+    current_pan = active_cal["pan_total_deg"]
+    current_tilt = active_cal["tilt_total_deg"]
+    result: dict[str, Any] = {
+        "ok": False,
+        "pan_total_deg": current_pan,
+        "tilt_total_deg": current_tilt,
+        "warnings": [],
+    }
+    warnings: list[str] = result["warnings"]
+
+    if not (
+        _valid_pair(head_pos)
+        and _valid_pair(target_uv)
+        and _valid_pair(observed_uv)
+    ):
+        warnings.append("Invalid measurement input; calibration unchanged.")
+        return result
+
+    width = active_cfg["stage_width_m"]
+    depth = active_cfg["stage_depth_m"]
+    height = active_cfg["truss_height_m"]
+    head_u = _clamp(float(head_pos[0]), 0.0, 1.0)
+    head_v = _clamp(float(head_pos[1]), 0.0, 1.0)
+    hx = (head_u - 0.5) * width
+    hz = head_v * depth
+
+    def floor_angles(uv: tuple[float, float]) -> tuple[float, float]:
+        tx = (float(uv[0]) - 0.5) * width
+        tz = float(uv[1]) * depth
+        dx = tx - hx
+        dz = tz - hz
+        pan = math.degrees(math.atan2(dx, dz))
+        tilt = math.degrees(math.atan2(math.hypot(dx, dz), height))
+        return pan, tilt
+
+    target = (float(target_uv[0]), float(target_uv[1]))
+    observed = (float(observed_uv[0]), float(observed_uv[1]))
+    observed_pan, observed_tilt = floor_angles(observed)
+
+    pan_byte, tilt_byte = aim_bytes(
+        (head_u, head_v), target, active_cal, active_cfg
+    )
+    pan_offset = float(pan_byte) - active_cal["pan_center_byte"]
+    tilt_offset = active_cal["tilt_down_byte"] - float(tilt_byte)
+
+    pan_ok = abs(pan_offset) >= MIN_SCALE_BYTE_OFFSET
+    if not pan_ok:
+        warnings.append(
+            "Pan target is too close to centre (byte offset < 10); "
+            "pan scale unchanged."
+        )
+    tilt_ok = abs(tilt_offset) >= MIN_SCALE_BYTE_OFFSET
+    if not tilt_ok:
+        warnings.append(
+            "Tilt target is too close to straight down (byte offset < 10); "
+            "tilt scale unchanged."
+        )
+
+    if pan_ok:
+        pan_sign = -1.0 if active_cal["invert_pan"] else 1.0
+        commanded_pan = (
+            pan_sign * pan_offset * current_pan / 255.0
+        )
+        ratio = observed_pan / commanded_pan if commanded_pan else 0.0
+        if ratio <= 0.0 or not math.isfinite(ratio):
+            warnings.append("Pan direction is reversed; check Invert pan.")
+            pan_ok = False
+        else:
+            solved = current_pan * ratio
+            if not math.isfinite(solved):
+                warnings.append("Pan scale is not finite; pan scale unchanged.")
+                pan_ok = False
+            else:
+                clamped = _clamp(solved, PAN_SCALE_MIN, PAN_SCALE_MAX)
+                if not math.isclose(clamped, solved, rel_tol=1e-9, abs_tol=1e-9):
+                    warnings.append("Pan scale clamped to 90..1080 degrees.")
+                result["pan_total_deg"] = clamped
+    else:
+        pan_ok = False
+
+    if tilt_ok:
+        tilt_sign = -1.0 if active_cal["invert_tilt"] else 1.0
+        commanded_tilt = (
+            tilt_sign * tilt_offset * current_tilt / 255.0
+        )
+        ratio = observed_tilt / commanded_tilt if commanded_tilt else 0.0
+        if ratio <= 0.0 or not math.isfinite(ratio):
+            warnings.append("Tilt direction is reversed; check Invert tilt.")
+            tilt_ok = False
+        else:
+            solved = current_tilt * ratio
+            if not math.isfinite(solved):
+                warnings.append("Tilt scale is not finite; tilt scale unchanged.")
+                tilt_ok = False
+            else:
+                clamped = _clamp(solved, TILT_SCALE_MIN, TILT_SCALE_MAX)
+                if not math.isclose(clamped, solved, rel_tol=1e-9, abs_tol=1e-9):
+                    warnings.append("Tilt scale clamped to 90..540 degrees.")
+                result["tilt_total_deg"] = clamped
+    else:
+        tilt_ok = False
+
+    result["ok"] = bool(pan_ok and tilt_ok)
+    return result
+
+
 class AimSmoother:
     """Per-head exponential glide with a hard angular speed cap."""
 
