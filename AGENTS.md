@@ -8,8 +8,10 @@ this repository. Read `README.md` first for what the app does and how to run it.
 | Path | What it is | Notes |
 | --- | --- | --- |
 | `app.py` | FastAPI server, QLC+ bridge, DMX loop, audio capture | Entry point (`python app.py`). Large file: make targeted edits. |
-| `aim.py`, `nodegraph.py`, `spectrum.py`, `dmx_output.py` | Core modules (`dmx_output.py` holds the Art-Net, sACN and USB DMX backends) | Imported flat (`import aim`). Keep them at the root. |
+| `aim.py`, `nodegraph.py`, `spectrum.py`, `dmx_output.py`, `audio_ml.py` | Core modules (`dmx_output.py` holds the Art-Net, sACN and USB DMX backends; `audio_ml.py` the optional BeatNet/madmom/PANNs/YAMNet analysis) | Imported flat (`import aim`). Keep them at the root. `audio_ml.py` must only import ML packages inside its worker threads. |
+| `setup_ml.py` | One-time ML setup: checks packages, `--install` runs pip, downloads model weights | User-facing command, so it lives at the root. Download logic lives in `audio_ml.fetch_panns`. |
 | `config/` | `config.json`, `presets.json`, `nodes.json` | Runtime data the app reads **and writes**. Paths are set in `app.py` (`CONFIG_DIR`). |
+| `models/` | Downloaded ML weights (PANNs Cnn14 and its labels) | Git-ignored. Path is `audio_ml.PANNS_DATA_DIR`. Never commit it. |
 | `static/index.html` | The whole web UI in one file | Node tab code stays between the `NODE-UI-START` / `NODE-UI-END` markers. |
 | `static/vendor/` | Third-party code | **Never edit.** |
 | `tests/` | Python `unittest` suite | Imports the root modules; run from the repo root. |

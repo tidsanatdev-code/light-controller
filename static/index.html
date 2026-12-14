@@ -171,13 +171,6 @@
     .ctrl-box label .mono { display: inline-block; min-width: 4ch; text-align: right; white-space: nowrap; }
     #lblPeakHold { min-width: 6ch; }
     .meter-box { contain: layout style; }
-    .envelope-presets {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
-      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
-      padding: 8px 11px; margin-bottom: 12px;
-    }
-    .envelope-presets-btns { display: flex; flex-wrap: wrap; gap: 6px; }
-    .envelope-presets-btns button { padding: 4px 9px; font-size: 0.74rem; }
     .control-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
     .ctrl-box { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
     .ctrl-box label { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--muted); margin-bottom: 6px; }
@@ -206,7 +199,7 @@
     .fader-col input[type="range"] {
       writing-mode: vertical-lr; direction: rtl; height: 115px; width: 22px; margin: 8px 0;
     }
-    .mono { font-family: monospace; font-size: 0.75rem; }
+    .mono { font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 
     /* Standalone Popout Window Mode (?popout=stage) */
     body.popout-stage {
@@ -640,11 +633,6 @@
       background: var(--sky);
       border: 1px solid #0284c7;
     }
-    .envelope-presets-btns button.is-active {
-      background: var(--sky);
-      border-color: var(--sky);
-      color: #fff;
-    }
     select option { background: #121216; color: var(--text); }
     select:focus-visible,
     input[type="number"]:focus-visible,
@@ -698,10 +686,8 @@
     .micro-label {
       font-size: 11px;
       line-height: 1.2;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
       color: var(--muted);
-      font-weight: 600;
+      font-weight: 550;
     }
     .muted { color: var(--muted); }
     .mono, .perf-grid dd, .status-list dd, .config-version {
@@ -715,7 +701,7 @@
     p { font-size: 12px; line-height: 1.45; }
     .hint { color: var(--muted); font-size: 11.5px; line-height: 1.5; }
     .hint:empty { display: none; }
-    .empty-state { color: var(--muted); font-size: 12px; padding: 14px; border: 1px dashed var(--border); border-radius: var(--radius); }
+    .empty-state { grid-column: 1 / -1; color: var(--muted); font-size: 12px; padding: 14px 0; }
 
     /* Top bar */
     .topbar {
@@ -757,9 +743,10 @@
       background: #71717a;
       flex: 0 0 auto;
     }
-    .badge.ok { color: #a7f3d0; border-color: rgba(16,185,129,0.32); background: rgba(16,185,129,0.07); }
+    .status-cluster .badge { border-color: transparent; padding: 3px 5px; }
+    .badge.ok { color: var(--text); background: transparent; }
     .badge.ok::before { background: var(--emerald); }
-    .badge.err { color: #fecdd3; border-color: rgba(244,63,94,0.32); background: rgba(244,63,94,0.07); }
+    .badge.err { color: var(--text); background: transparent; }
     .badge.err::before { background: var(--rose); }
 
     .segmented {
@@ -813,10 +800,10 @@
     .top-white button:hover { background: #ffffff; border-color: #a1a1aa; }
     .top-white button[aria-pressed="true"] {
       background: #ffffff; border-color: var(--sky);
-      box-shadow: 0 0 0 1px var(--sky), 0 0 12px rgba(14, 165, 239, 0.5);
+      box-shadow: 0 0 0 2px var(--sky);
     }
-    .danger-outline { background: transparent; color: var(--rose); border-color: rgba(244,63,94,0.55); }
-    .danger-outline:hover { background: rgba(244,63,94,0.12); border-color: var(--rose); }
+    button.danger-outline { background: transparent; color: var(--rose); border-color: rgba(244,63,94,0.55); }
+    button.danger-outline:hover { background: rgba(244,63,94,0.12); border-color: var(--rose); }
 
     /* The bar must stay one row at every width: items never wrap or shrink,
        and only below 360px does the bar scroll horizontally. */
@@ -860,8 +847,9 @@
       font-weight: 650;
       transition: color 150ms;
     }
-    .tab:hover { color: var(--text); background: #1a1a20; }
-    .tab.is-active { color: var(--sky); border-bottom-color: var(--sky); background: transparent; }
+    .tab:hover { color: var(--text); background: transparent; }
+    .tab.is-active { color: var(--text); border-bottom-color: var(--sky); background: transparent; }
+    .tab.is-active .icon { color: var(--sky); }
     .tab .icon { width: 15px; height: 15px; }
     .tabbar.has-indicator .tab.is-active { border-bottom-color: transparent; }
     .tab-indicator {
@@ -883,7 +871,7 @@
       position: absolute;
       inset: 5px 2px;
       border-radius: 6px;
-      background: var(--tab-pill);
+      background: transparent;
     }
     .tab-indicator::after {
       content: "";
@@ -1247,36 +1235,92 @@
 
     /* Audio */
     #tab-audio { display: flex; padding: var(--gap); overflow: hidden; }
-    .audio-panel { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-    .audio-panel > .section-head { padding: 12px 14px 0; flex: 0 0 auto; }
-    .audio-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 14px; }
-    .meters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
-    .meter-box { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 9px; }
-    .meter-label { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 6px; }
-    .meter-track { height: 8px; background: #09090b; border-radius: 99px; overflow: hidden; }
+    .aud { flex: 1 1 auto; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 316px; gap: var(--gap); }
+    .aud-main { min-width: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--gap); }
+    .aud-card { padding: 10px 12px 12px; min-width: 0; flex: 0 0 auto; }
+    .aud-spectrum { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
+    .aud-head { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 22px; margin-bottom: 8px; }
+    .aud-head h2 { margin: 0; font-size: 13px; font-weight: 600; flex: 0 0 auto; }
+    .aud-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--muted); }
+    .aud-head-right { margin-left: auto; display: flex; align-items: center; gap: 14px; flex: 0 0 auto; font-size: 11.5px; }
+    .aud-state { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+    .aud-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #52525b; }
+    .aud-state[data-state="live"] { color: var(--text); }
+    .aud-state[data-state="live"]::before { background: var(--emerald); }
+    .aud-state[data-state="paused"]::before, .aud-state[data-state="na"]::before { background: var(--amber); }
+    .aud-tempo { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
+    .aud-beat-dot { width: 8px; height: 8px; border-radius: 50%; background: #3f3f46; transition: background-color 0.16s ease-out; }
+    .aud-beat-dot.is-on { background: var(--amber); transition: none; }
+    .aud-spectrum .eq-canvas-wrap { flex: 1 1 auto; height: auto; min-height: 150px; }
+    .meters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 16px; margin-top: 10px; }
+    .meter-label { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-bottom: 5px; }
+    .meter-label .mono { color: var(--text); }
+    .meter-track { position: relative; height: 6px; background: #09090b; border-radius: 99px; overflow: hidden; }
     .meter-fill { height: 100%; width: 0%; transition: width 0.05s linear; }
-    .audio-groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); align-items: start; }
-    .control-group { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; min-width: 0; }
-    .control-group .section-head { margin-bottom: 7px; }
-    .control-group .ctrl-box { background: #141419; }
-    .audio-groups .control-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .audio-groups .ctrl-box select { width: 100%; }
-    .envelope-presets { display: block; background: transparent; border: 0; padding: 0; margin-bottom: 8px; }
-    .envelope-presets-btns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
-    .envelope-presets-btns button { padding: 4px 6px; font-size: 10.5px; text-align: left; }
-
-    /* Spectrum analyzer */
-    .eq-card {
-      background: var(--panel); border: 1px solid var(--border);
-      border-radius: var(--radius); padding: 8px 9px; margin-bottom: 10px;
+    .aud-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--gap); }
+    .aud-canvas-wrap { position: relative; height: 150px; overflow: hidden; border-radius: 4px; background: #0a1218; }
+    .aud-canvas-wrap canvas { display: block; width: 100%; height: 100%; }
+    .aud-readout { font-size: 14px; font-weight: 600; color: var(--text); }
+    .aud-readout-sm { color: var(--muted); }
+    .aud-side { min-height: 0; overflow-y: auto; padding: 2px 14px 12px; }
+    .aud-sec { padding: 12px 0 8px; border-top: 1px solid var(--border); }
+    .aud-sec:first-child { border-top: 0; }
+    .aud-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .aud-sec-head h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--text); }
+    .aud-sec-note { font-size: 11px; color: var(--muted); }
+    .aud-presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: 5px; overflow: hidden; }
+    .aud-presets button {
+      min-height: 30px; padding: 4px 2px; border: 0; border-left: 1px solid var(--border); border-radius: 0;
+      background: transparent; color: var(--muted); font-size: 11.5px; white-space: nowrap;
     }
-    .eq-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
-    .eq-head h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--text); }
+    .aud-presets button:first-child { border-left: 0; }
+    .aud-presets button:hover { color: var(--text); background: #1f1f25; }
+    .aud-presets button.is-active { color: var(--text); background: #26262d; box-shadow: inset 0 -2px 0 var(--sky); }
+    .aud-ctl { display: grid; grid-template-columns: 92px minmax(0, 1fr) 46px; align-items: center; gap: 10px; min-height: 30px; }
+    .aud-ctl label { display: contents; font-size: 11.5px; color: var(--muted); }
+    .aud-ctl label > span:first-child { grid-column: 1; grid-row: 1; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .aud-ctl label .mono { grid-column: 3; grid-row: 1; font-size: 11.5px; color: var(--text); text-align: right; white-space: nowrap; }
+    .aud-ctl input[type="range"] { grid-column: 2; grid-row: 1; display: block; width: 100%; margin: 0; accent-color: var(--sky); }
+    .aud-ctl-select { grid-template-columns: 92px minmax(0, 1fr); margin: 2px 0; }
+    .aud-ctl-select select { grid-column: 2; grid-row: 1; }
+    .aud-ctl-select select { width: 100%; min-width: 0; }
+    .aud-check { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; font-size: 12px; color: var(--text); cursor: pointer; user-select: none; }
+    .aud-check input { margin: 0; accent-color: var(--sky); }
+    .ml-card .ml-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .aud .meter-box { background: transparent; border: 0; border-radius: 0; padding: 0; }
+    .meter-peak { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; margin-left: -1px; background: #fde68a; opacity: 0.8; }
+    .aud-ctl input[type="range"] {
+      -webkit-appearance: none; appearance: none; height: 20px; background: transparent; cursor: pointer; --p: 50%;
+    }
+    .aud-ctl input[type="range"]::-webkit-slider-runnable-track {
+      height: 4px; border-radius: 99px;
+      background: linear-gradient(to right, var(--sky) 0 var(--p), #34343c var(--p) 100%);
+    }
+    .aud-ctl input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none; width: 14px; height: 14px; margin-top: -5px;
+      border-radius: 50%; background: #f4f4f5; border: 0;
+    }
+    .aud-ctl input[type="range"]::-moz-range-track { height: 4px; border-radius: 99px; background: #34343c; }
+    .aud-ctl input[type="range"]::-moz-range-progress { height: 4px; border-radius: 99px; background: var(--sky); }
+    .aud-ctl input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: #f4f4f5; border: 0; }
+    .aud-ctl input[type="range"]:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
+    /* Spectrum analyzer */
+    .ml-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; font-size: 11.5px; }
+    .ml-item { display: flex; gap: 8px; min-width: 0; }
+    .ml-item > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .ml-k { flex: 0 0 46px; color: var(--muted); }
+    .ml-bar { color: var(--amber); }
+    .ml-error { margin: 6px 0 0; font-size: 10.5px; overflow-wrap: anywhere; }
+    @media (max-width: 719px) { .ml-grid { grid-template-columns: 1fr; } }
     .eq-peaks {
       display: flex; align-items: center; gap: 4px; font-size: 10.5px;
       color: var(--muted); cursor: pointer; user-select: none;
     }
     .eq-peaks input { margin: 0; accent-color: var(--sky); }
+    .eq-peaks select {
+      margin: 0; padding: 1px 4px; font: inherit; color: var(--text);
+      background: #18181b; border: 1px solid var(--border); border-radius: 4px; cursor: pointer;
+    }
     .eq-canvas-wrap { position: relative; width: 100%; height: 220px; min-height: 120px; overflow: hidden; border-radius: 4px; background: #0a1218; }
     #eqCanvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
     .eq-tip {
@@ -1312,6 +1356,7 @@
       border-color: var(--sky); color: var(--text); background: rgba(14, 165, 233, 0.12);
     }
     .aim-controls { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow-y: auto; padding-right: 2px; }
+    .aim-controls .ctrl-box { height: auto; }
     .aim-mode {
       display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px;
       background: #0d0d11; border: 1px solid var(--border); border-radius: 6px; padding: 3px;
@@ -1340,7 +1385,6 @@
     }
     .aim-stage h3 {
       margin: 0 0 6px; font-size: 11px; font-weight: 600; color: var(--muted);
-      text-transform: uppercase; letter-spacing: 0.04em;
     }
     .aim-stage-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
     .aim-stage-grid .ctrl-box { padding: 6px; }
@@ -1525,21 +1569,41 @@
     #studioDeskHeader .muted { font-size: 12px; font-weight: 500; }
 
     /* Settings */
-    #tab-settings { display: flex; padding: var(--gap); overflow: hidden; }
-    .settings-scroll {
-      flex: 1 1 auto;
-      overflow-y: auto;
-      min-height: 0;
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      grid-auto-rows: max-content;
-      gap: var(--gap);
-      align-content: start;
-      padding-right: 2px;
+    #tab-settings { display: flex; flex-direction: column; overflow: hidden; }
+    /* Second-level tab row, same language as the main tab bar but quieter. */
+    .subtabbar {
+      flex: 0 0 auto;
+      display: flex;
+      align-items: stretch;
+      gap: 2px;
+      min-height: 36px;
+      padding: 0 8px;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      scrollbar-width: none;
     }
-    .settings-section { padding: 14px; }
-    #settingsDisplayTitle, #settingsConfigTitle, #settingsConnectionTitle, #settingsShortcutsTitle { margin-bottom: 2px; }
-    .settings-section .section-head { margin-bottom: 10px; }
+    .subtabbar::-webkit-scrollbar { display: none; }
+    .subtab {
+      flex: 0 0 auto;
+      padding: 0 12px;
+      background: transparent;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      border-radius: 0;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 550;
+      white-space: nowrap;
+    }
+    .subtab:hover { color: var(--text); background: transparent; border-color: transparent; }
+    .subtab:focus-visible { outline-offset: -2px; }
+    .subtab.is-active, .subtab.is-active:hover { color: var(--text); border-bottom-color: var(--sky); }
+    .settings-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 20px 24px 32px; }
+    .settings-pane { max-width: 860px; }
+    .settings-pane[hidden] { display: none; }
+    .pane-lede { color: var(--muted); font-size: 12.5px; margin-bottom: 14px; }
+    .settings-pane > .hint { margin-top: 10px; }
     /* Protected channels (Settings) */
     .protected-rows { display: flex; flex-direction: column; gap: 8px; }
     .protected-row {
@@ -1561,19 +1625,20 @@
     .fader-lock { font-size: 11px; line-height: 1; color: var(--amber); }
     .setting-block {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(240px, 1.1fr);
-      gap: 12px;
+      grid-template-columns: minmax(0, 1fr) minmax(260px, 1.2fr);
+      gap: 24px;
       align-items: start;
-      padding: 10px 0;
+      padding: 14px 0;
       border-top: 1px solid var(--border);
     }
     .setting-copy h3 { margin-bottom: 3px; }
     .setting-copy p { color: var(--muted); }
-    .readout-panel { margin-top: 10px; padding: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; }
-    .readout-panel .section-head { margin-bottom: 4px; }
+    .setting-block .fps-custom-hint { display: none; }
+    .readout-panel { margin-top: 6px; padding: 14px 0 0; border-top: 1px solid var(--border); }
+    .readout-panel h3 { margin-bottom: 6px; }
     .config-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
     .config-version { color: var(--muted); font-size: 11px; }
-    .device-text { padding: 8px 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 5px; margin-bottom: 8px; }
+    .device-text { margin-top: 12px; color: var(--muted); font-size: 12px; }
     .status-list, .shortcut-list { display: grid; gap: 4px; }
     .status-list > div, .shortcut-list > div {
       display: flex; justify-content: space-between; gap: 14px;
@@ -1650,9 +1715,13 @@
       .inspector-toggle { display: inline-flex; }
       .inspector-drawer-bar { display: flex; }
       .fps-popover { right: 12px; }
-      .audio-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .settings-scroll { grid-template-columns: 1fr; }
-      #settingsDisplay { grid-column: auto; }
+      .aud { display: block; overflow-y: auto; }
+      .aud-side { margin-top: var(--gap); }
+      .aud-main, .aud-side { overflow: visible; }
+      .aud-main > * { flex-shrink: 0; }
+      .aud-spectrum .eq-canvas-wrap { flex: 0 0 auto; height: 220px; }
+      .aud-side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; padding-top: 0; }
+      .aud-sec:first-child { grid-column: 1 / -1; }
     }
     @media (max-width: 719px) {
       .topbar { gap: 5px; padding: 0 8px; overflow-x: auto; scrollbar-width: none; }
@@ -1682,14 +1751,15 @@
       }
       .stage-side.is-open { transform: translateY(0); }
       .meters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .audio-groups { grid-template-columns: 1fr; }
-      .audio-panel > .section-head { padding: 10px 10px 0; }
-      .audio-scroll { padding: 10px; }
-      .audio-groups .control-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .aud-row { grid-template-columns: minmax(0, 1fr); }
+      .aud-side { grid-template-columns: minmax(0, 1fr); }
+      .aud-spectrum .eq-canvas-wrap { height: 180px; }
+      .aud-head .aud-source { display: none; }
+      .ml-card .ml-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .desk-header { flex-direction: column; align-items: stretch; }
       .desk-controls { justify-content: flex-start; }
       .desk-panel .faders-grid { grid-template-columns: repeat(8, minmax(48px, 1fr)); grid-template-rows: repeat(2, minmax(200px, 1fr)); }
-      .settings-scroll { padding-right: 0; }
+      .settings-body { padding: 14px 12px 24px; }
       .setting-block { grid-template-columns: 1fr; gap: 6px; }
       .fps-popover { position: fixed; top: auto; bottom: 10px; left: 10px; right: 10px; width: auto; max-height: 70dvh; }
       #tab-scenes, #tab-settings, #tab-audio, #deskCard { padding: 6px; }
@@ -1967,20 +2037,23 @@
     body.layout-compact .aim-visual .hint { display: none; }
     body.layout-compact .aim-controls { gap: 4px; overflow: visible; }
     body.layout-compact .aim-cal { padding: 5px; }
-    body.layout-compact .audio-panel > .section-head { padding: 4px 6px 0; }
-    body.layout-compact .audio-panel > .section-head p { display: none; }
-    body.layout-compact .audio-scroll { display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; padding: 4px; }
-    body.layout-compact .eq-card { flex: 0 0 min(92vw, 560px); align-self: flex-start; margin-bottom: 0; padding: 4px; }
-    body.layout-compact .eq-head { margin-bottom: 3px; }
-    body.layout-compact .eq-head h3 { font-size: 10.5px; }
-    body.layout-compact .eq-canvas-wrap { height: 160px; min-height: 100px; }
-    body.layout-compact .meters { display: flex; gap: 4px; margin: 0; flex: 0 0 auto; }
-    body.layout-compact .meter-box { min-width: 105px; padding: 5px; }
-    body.layout-compact .audio-groups { display: flex; gap: 4px; flex: 0 0 auto; }
-    body.layout-compact .control-group { width: 270px; padding: 5px; }
-    body.layout-compact .control-group .section-head { margin-bottom: 3px; }
-    body.layout-compact .control-group p { display: none; }
-    body.layout-compact .envelope-presets { margin-bottom: 3px; }
+    body.layout-compact .aud { display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden; }
+    body.layout-compact .aud-main { flex-direction: row; flex: 0 0 auto; gap: 4px; overflow: visible; }
+    body.layout-compact .aud-row { display: flex; gap: 4px; }
+    body.layout-compact .aud-card { padding: 4px 6px; align-self: flex-start; }
+    body.layout-compact .aud-head { margin-bottom: 3px; }
+    body.layout-compact .aud-head .aud-source { display: none; }
+    body.layout-compact .aud-spectrum { width: min(92vw, 520px); }
+    body.layout-compact .aud-spectrum .eq-canvas-wrap { height: 130px; min-height: 90px; }
+    body.layout-compact .aud-scope, body.layout-compact .aud-shape, body.layout-compact .ml-card { width: 280px; }
+    body.layout-compact .aud-canvas-wrap { height: 110px; }
+    body.layout-compact .ml-card .ml-grid { grid-template-columns: minmax(0, 1fr); }
+    body.layout-compact .meters { margin-top: 4px; gap: 4px 8px; }
+    body.layout-compact .aud-side { display: flex; flex: 0 0 auto; gap: 12px; overflow: visible; padding: 4px 8px; }
+    body.layout-compact .aud-sec { width: 230px; border-top: 0; padding: 0; overflow-y: auto; }
+    body.layout-compact .aud-sec-head { margin-bottom: 3px; }
+    body.layout-compact .aud-ctl { min-height: 24px; gap: 6px; grid-template-columns: 74px minmax(0, 1fr) 40px; }
+    body.layout-compact .aud-ctl-select { grid-template-columns: 74px minmax(0, 1fr); }
     body.layout-compact .ctrl-box { padding: 3px 5px; }
     body.layout-compact .ctrl-box label { margin-bottom: 1px; font-size: 10px; }
     body.layout-compact .ctrl-box input[type="range"] { height: 18px; }
@@ -1998,9 +2071,10 @@
     body.layout-compact .desk-panel .fader-track { min-height: 28px; --cap-h: 20px; }
     body.layout-compact .desk-panel .fader-cap { width: 24px; }
     body.layout-compact .desk-panel .fader-footer { padding-top: 1px; }
-    body.layout-compact .settings-scroll { display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; gap: 4px; padding: 0; }
-    body.layout-compact .settings-section { flex: 0 0 330px; width: 330px; padding: 6px; overflow-y: auto; }
-    body.layout-compact .settings-section .section-head p { display: none; }
+    body.layout-compact .subtabbar { min-height: 30px; }
+    body.layout-compact .subtab { padding: 0 8px; font-size: 10.5px; }
+    body.layout-compact .settings-body { padding: 6px 8px; }
+    body.layout-compact .pane-lede { display: none; }
     body.layout-compact .setting-block { display: block; padding: 3px 0; }
     body.layout-compact .setting-copy p { display: none; }
     body.layout-compact .readout-panel { margin-top: 3px; padding: 5px; }
@@ -2420,121 +2494,187 @@
       </section>
 
       <section id="tab-audio" class="tab-panel" role="tabpanel" aria-labelledby="tabBtn-audio" data-tab-panel="audio" hidden>
-        <section class="panel audio-panel">
-          <div class="section-head">
-            <div>
-              <h2>Audio reactive engine</h2>
-              <p class="muted">System loopback, WASAPI FFT. The toggle is in the top bar.</p>
-            </div>
-          </div>
-
-          <div class="audio-scroll">
-            <div class="eq-card">
-              <div class="eq-head">
-                <h3>Spectrum</h3>
-                <label class="eq-peaks"><input id="eqPeaks" type="checkbox" onchange="eqTogglePeaks(this.checked)" /> Peaks</label>
-              </div>
+        <div class="aud">
+          <div class="aud-main">
+            <section class="panel aud-card aud-spectrum">
+              <header class="aud-head">
+                <h2>Spectrum</h2>
+                <span id="audSource" class="aud-source">System audio loopback</span>
+                <span class="aud-head-right">
+                  <span id="audState" class="aud-state" data-state="off">Off</span>
+                  <span class="aud-tempo" title="Tempo from the beat tracker"><span id="audBeatDot" class="aud-beat-dot" aria-hidden="true"></span><span id="audBpm" class="mono">-- BPM</span></span>
+                  <label class="eq-peaks" title="Sharp shows the raw bins with straight lines and redraws only when new audio arrives, the lightest on the CPU.">Shape
+                    <select id="eqShape" onchange="eqSetShape(this.value)">
+                      <option value="sharp">Sharp</option>
+                      <option value="soft">Soft</option>
+                      <option value="smooth">Smooth</option>
+                    </select>
+                  </label>
+                  <label class="eq-peaks"><input id="eqPeaks" type="checkbox" onchange="eqTogglePeaks(this.checked)" /> Peaks</label>
+                </span>
+              </header>
               <div id="eqCanvasWrap" class="eq-canvas-wrap">
                 <canvas id="eqCanvas" aria-label="Live audio spectrum"></canvas>
                 <div id="eqTip" class="eq-tip" hidden></div>
               </div>
-            </div>
-            <div class="meters">
-              <div class="meter-box">
-                <div class="meter-label"><span>Bass</span><span id="valBass" class="mono">0%</span></div>
-                <div class="meter-track"><div id="barBass" class="meter-fill" style="background:var(--rose);"></div></div>
-              </div>
-              <div class="meter-box">
-                <div class="meter-label"><span>Mid</span><span id="valMid" class="mono">0%</span></div>
-                <div class="meter-track"><div id="barMid" class="meter-fill" style="background:var(--emerald);"></div></div>
-              </div>
-              <div class="meter-box">
-                <div class="meter-label"><span>High</span><span id="valHigh" class="mono">0%</span></div>
-                <div class="meter-track"><div id="barHigh" class="meter-fill" style="background:var(--sky);"></div></div>
-              </div>
-              <div class="meter-box">
-                <div class="meter-label"><span>Kick</span><span id="valBeat" class="mono">0%</span></div>
-                <div class="meter-track"><div id="barBeat" class="meter-fill" style="background:var(--amber);"></div><div id="peakBeat" class="meter-peak"></div></div>
-              </div>
-            </div>
-
-            <div class="audio-groups">
-              <section class="control-group">
-                <div class="section-head"><h3>Envelope feel</h3></div>
-                <div id="envelopePresets" class="envelope-presets">
-                  <div class="envelope-presets-btns">
-                    <button data-envelope="punchy" onclick="applyEnvelopePreset('punchy')">Punchy</button>
-                    <button data-envelope="balanced" onclick="applyEnvelopePreset('balanced')">Balanced</button>
-                    <button data-envelope="liquid" onclick="applyEnvelopePreset('liquid')">Liquid ambient</button>
-                    <button data-envelope="slow_halo" onclick="applyEnvelopePreset('slow_halo')">Slow halo trail</button>
-                  </div>
+              <div class="meters">
+                <div class="meter-box">
+                  <div class="meter-label"><span>Bass</span><span id="valBass" class="mono">0%</span></div>
+                  <div class="meter-track"><div id="barBass" class="meter-fill" style="background:var(--rose);"></div></div>
                 </div>
-                <div class="control-grid">
-                  <div class="ctrl-box">
-                    <label title="Attack (rise speed)"><span>Attack</span><span id="lblAttack" class="mono">0.32</span></label>
-                    <input id="rngAttack" type="range" min="0.06" max="1.00" step="0.02" value="0.32" oninput="pushAudioConfig()" />
-                  </div>
-                  <div class="ctrl-box">
-                    <label title="Decay / release (tail)"><span>Decay</span><span id="lblDecay" class="mono">0.88</span></label>
-                    <input id="rngDecay" type="range" min="0.55" max="0.99" step="0.01" value="0.88" oninput="pushAudioConfig()" />
-                  </div>
-                  <div class="ctrl-box">
-                    <label><span>Peak hold</span><span id="lblPeakHold" class="mono">90 ms</span></label>
-                    <input id="rngPeakHold" type="range" min="0" max="500" step="10" value="90" oninput="pushAudioConfig()" />
-                  </div>
+                <div class="meter-box">
+                  <div class="meter-label"><span>Mid</span><span id="valMid" class="mono">0%</span></div>
+                  <div class="meter-track"><div id="barMid" class="meter-fill" style="background:var(--emerald);"></div></div>
+                </div>
+                <div class="meter-box">
+                  <div class="meter-label"><span>High</span><span id="valHigh" class="mono">0%</span></div>
+                  <div class="meter-track"><div id="barHigh" class="meter-fill" style="background:var(--sky);"></div></div>
+                </div>
+                <div class="meter-box">
+                  <div class="meter-label"><span>Kick</span><span id="valBeat" class="mono">0%</span></div>
+                  <div class="meter-track"><div id="barBeat" class="meter-fill" style="background:var(--amber);"></div><div id="peakBeat" class="meter-peak"></div></div>
+                </div>
+              </div>
+            </section>
+
+            <div class="aud-row">
+              <section class="panel aud-card aud-scope">
+                <header class="aud-head">
+                  <h2>Output</h2>
+                  <span class="aud-source">Wash dimmer, last 8 s</span>
+                  <span class="aud-head-right"><span id="audOutVal" class="mono aud-readout">0%</span></span>
+                </header>
+                <div id="audScopeWrap" class="aud-canvas-wrap">
+                  <canvas id="audScope" aria-label="Wash dimmer level over the last 8 seconds"></canvas>
                 </div>
               </section>
-
-              <section class="control-group">
-                <div class="section-head"><h3>Reactive response</h3></div>
-                <div class="control-grid">
-                  <div class="ctrl-box">
-                    <label><span>Reactive mode</span></label>
-                    <select id="selAudioMode" onchange="pushAudioConfig()">
-                      <option value="full">Gentle wash + kick lift</option>
-                      <option value="bass_pulse">Bass kick accent only</option>
-                    </select>
-                  </div>
-                  <div class="ctrl-box">
-                    <label><span>Decay curve</span></label>
-                    <select id="selDecayCurve" onchange="pushAudioConfig()">
-                      <option value="exp">Exponential (natural)</option>
-                      <option value="cubic">Cubic (velvet fade)</option>
-                      <option value="log">Logarithmic (punch hold)</option>
-                      <option value="linear">Linear (constant drop)</option>
-                    </select>
-                  </div>
-                  <div class="ctrl-box">
-                    <label title="Base glow (minimum brightness)"><span>Base glow</span><span id="lblMinGlow" class="mono">30%</span></label>
-                    <input id="rngMinGlow" type="range" min="0.05" max="0.75" step="0.01" value="0.30" oninput="pushAudioConfig()" />
-                  </div>
-                  <div class="ctrl-box">
-                    <label title="Maximum brightness"><span>Max brightness</span><span id="lblMaxBright" class="mono">72%</span></label>
-                    <input id="rngMaxBright" type="range" min="0.20" max="1.00" step="0.01" value="0.72" oninput="pushAudioConfig()" />
-                  </div>
-                </div>
-              </section>
-
-              <section class="control-group">
-                <div class="section-head"><h3>Kick</h3></div>
-                <div class="control-grid">
-                  <div class="ctrl-box">
-                    <label title="Kick release (beat tail)"><span>Kick release</span><span id="lblBeatDecay" class="mono">0.84</span></label>
-                    <input id="rngBeatDecay" type="range" min="0.55" max="0.99" step="0.01" value="0.84" oninput="pushAudioConfig()" />
-                  </div>
-                  <div class="ctrl-box">
-                    <label title="Bass kick lift"><span>Bass kick lift</span><span id="lblKickLift" class="mono">35%</span></label>
-                    <input id="rngKickLift" type="range" min="0.00" max="0.80" step="0.01" value="0.35" oninput="pushAudioConfig()" />
-                  </div>
-                  <div class="ctrl-box">
-                    <label><span>Beat sensitivity</span><span id="lblSens" class="mono">1.55</span></label>
-                    <input id="rngSens" type="range" min="1.15" max="2.30" step="0.05" value="1.55" oninput="pushAudioConfig()" />
-                  </div>
+              <section class="panel aud-card aud-shape">
+                <header class="aud-head">
+                  <h2>Response</h2>
+                  <span class="aud-source">Simulated kick at 120 BPM</span>
+                  <span class="aud-head-right"><span id="audShapeVal" class="mono aud-readout-sm"></span></span>
+                </header>
+                <div id="audShapeWrap" class="aud-canvas-wrap">
+                  <canvas id="audShape" aria-label="How the current settings respond to a steady kick"></canvas>
                 </div>
               </section>
             </div>
+
+            <section class="panel aud-card ml-card">
+              <header class="aud-head"><h2>Music analysis</h2></header>
+              <div class="ml-grid">
+                <div class="ml-item"><span class="ml-k">Beat</span><span id="mlBeat">Off</span></div>
+                <div class="ml-item"><span class="ml-k">Tempo</span><span><span id="mlTempo" class="mono">--</span> <span id="mlBar" class="mono ml-bar"></span></span></div>
+                <div class="ml-item"><span class="ml-k">Sound</span><span id="mlTags">--</span></div>
+                <div class="ml-item"><span class="ml-k">Scene</span><span id="mlScene">--</span></div>
+              </div>
+              <p id="mlError" class="hint ml-error" hidden></p>
+            </section>
           </div>
-        </section>
+
+          <aside class="panel aud-side" aria-label="Audio response controls">
+            <section class="aud-sec">
+              <div class="aud-sec-head"><h3>Feel</h3><span id="audPresetName" class="aud-sec-note"></span></div>
+              <div id="envelopePresets" class="aud-presets" role="group" aria-label="Envelope presets">
+                <button data-envelope="punchy" onclick="applyEnvelopePreset('punchy')">Punchy</button>
+                <button data-envelope="balanced" onclick="applyEnvelopePreset('balanced')">Balanced</button>
+                <button data-envelope="liquid" onclick="applyEnvelopePreset('liquid')">Liquid</button>
+                <button data-envelope="slow_halo" onclick="applyEnvelopePreset('slow_halo')">Slow halo</button>
+              </div>
+            </section>
+
+            <section class="aud-sec">
+              <div class="aud-sec-head"><h3>Envelope</h3></div>
+              <div class="aud-ctl" title="How fast the light rises to the music. Double-click to reset.">
+                <label for="rngAttack"><span>Attack</span><span id="lblAttack" class="mono">0.32</span></label>
+                <input id="rngAttack" type="range" min="0.06" max="1.00" step="0.02" value="0.32" data-default="0.32" oninput="pushAudioConfig()" />
+              </div>
+              <div class="aud-ctl" title="How long the light takes to fall back. Double-click to reset.">
+                <label for="rngDecay"><span>Decay</span><span id="lblDecay" class="mono">0.88</span></label>
+                <input id="rngDecay" type="range" min="0.55" max="0.99" step="0.01" value="0.88" data-default="0.88" oninput="pushAudioConfig()" />
+              </div>
+              <div class="aud-ctl" title="Holds each peak before it starts to fall. Double-click to reset.">
+                <label for="rngPeakHold"><span>Peak hold</span><span id="lblPeakHold" class="mono">90 ms</span></label>
+                <input id="rngPeakHold" type="range" min="0" max="500" step="10" value="90" data-default="90" oninput="pushAudioConfig()" />
+              </div>
+              <div class="aud-ctl aud-ctl-select">
+                <label for="selDecayCurve"><span>Curve</span></label>
+                <select id="selDecayCurve" onchange="pushAudioConfig()">
+                  <option value="exp">Exponential (natural)</option>
+                  <option value="cubic">Cubic (velvet fade)</option>
+                  <option value="log">Logarithmic (punch hold)</option>
+                  <option value="linear">Linear (constant drop)</option>
+                </select>
+              </div>
+            </section>
+
+            <section class="aud-sec">
+              <div class="aud-sec-head"><h3>Brightness</h3></div>
+              <div class="aud-ctl aud-ctl-select">
+                <label for="selAudioMode"><span>Mode</span></label>
+                <select id="selAudioMode" onchange="pushAudioConfig()">
+                  <option value="full">Gentle wash + kick lift</option>
+                  <option value="bass_pulse">Bass kick accent only</option>
+                </select>
+              </div>
+              <div class="aud-ctl" title="Lowest level while music plays. Double-click to reset.">
+                <label for="rngMinGlow"><span>Base glow</span><span id="lblMinGlow" class="mono">30%</span></label>
+                <input id="rngMinGlow" type="range" min="0.05" max="0.75" step="0.01" value="0.30" data-default="0.30" oninput="pushAudioConfig()" />
+              </div>
+              <div class="aud-ctl" title="Highest level a kick can reach. Double-click to reset.">
+                <label for="rngMaxBright"><span>Max brightness</span><span id="lblMaxBright" class="mono">72%</span></label>
+                <input id="rngMaxBright" type="range" min="0.20" max="1.00" step="0.01" value="0.72" data-default="0.72" oninput="pushAudioConfig()" />
+              </div>
+            </section>
+
+            <section class="aud-sec">
+              <div class="aud-sec-head"><h3>Kick</h3></div>
+              <div class="aud-ctl" title="How quickly the kick flash fades. Double-click to reset.">
+                <label for="rngBeatDecay"><span>Release</span><span id="lblBeatDecay" class="mono">0.84</span></label>
+                <input id="rngBeatDecay" type="range" min="0.55" max="0.99" step="0.01" value="0.84" data-default="0.84" oninput="pushAudioConfig()" />
+              </div>
+              <div class="aud-ctl" title="How much each kick lifts the wash. Double-click to reset.">
+                <label for="rngKickLift"><span>Lift</span><span id="lblKickLift" class="mono">35%</span></label>
+                <input id="rngKickLift" type="range" min="0.00" max="0.80" step="0.01" value="0.35" data-default="0.35" oninput="pushAudioConfig()" />
+              </div>
+              <div class="aud-ctl" title="Higher catches softer kicks. Double-click to reset.">
+                <label for="rngSens"><span>Sensitivity</span><span id="lblSens" class="mono">1.55</span></label>
+                <input id="rngSens" type="range" min="1.15" max="2.30" step="0.05" value="1.55" data-default="1.55" oninput="pushAudioConfig()" />
+              </div>
+            </section>
+
+            <section class="aud-sec">
+              <div class="aud-sec-head"><h3>Analysis</h3></div>
+              <label class="aud-check" title="Change the look automatically from the detected style, tempo and energy"><input id="mlScenes" type="checkbox" onchange="mlPush()" /> Auto scenes</label>
+              <div class="aud-ctl aud-ctl-select">
+                <label for="mlBeatTracker"><span>Beat tracker</span></label>
+                <select id="mlBeatTracker" onchange="mlPush()">
+                  <option value="auto">Auto</option>
+                  <option value="beatnet">BeatNet</option>
+                  <option value="madmom">madmom</option>
+                  <option value="off">Off</option>
+                </select>
+              </div>
+              <div class="aud-ctl aud-ctl-select">
+                <label for="mlBeatSource"><span>Kick from</span></label>
+                <select id="mlBeatSource" onchange="mlPush()">
+                  <option value="auto">Auto (ML when locked)</option>
+                  <option value="ml">ML beats only</option>
+                  <option value="onset">Onset detector</option>
+                </select>
+              </div>
+              <div class="aud-ctl aud-ctl-select">
+                <label for="mlClassifier"><span>Sound tagger</span></label>
+                <select id="mlClassifier" onchange="mlPush()">
+                  <option value="auto">Auto</option>
+                  <option value="panns">PANNs</option>
+                  <option value="yamnet">YAMNet</option>
+                  <option value="off">Off</option>
+                </select>
+              </div>
+            </section>
+          </aside>
+        </div>
       </section>
 
       <section id="tab-scenes" class="tab-panel" role="tabpanel" aria-labelledby="tabBtn-scenes" data-tab-panel="scenes" hidden>
@@ -2542,7 +2682,7 @@
           <div class="section-head">
             <div>
               <h2>QLC+ scenes and chasers</h2>
-              <p class="muted">Toggle a function in QLC+ 5. Active functions are highlighted.</p>
+              <p class="muted">Click a function to start or stop it in QLC+.</p>
             </div>
             <button class="icon-text" onclick="sendMsg({type:'sync_functions'})" title="Reload the function list from QLC+">
               <svg class="icon" aria-hidden="true"><use href="#i-sync"></use></svg><span>Sync list</span>
@@ -2836,19 +2976,22 @@
       </section>
 
       <section id="tab-settings" class="tab-panel settings-panel" role="tabpanel" aria-labelledby="tabBtn-settings" data-tab-panel="settings" hidden>
-        <div class="settings-scroll">
-          <section class="panel settings-section" aria-labelledby="settingsDisplayTitle">
-            <div class="section-head">
-              <div>
-                <h2 id="settingsDisplayTitle">Display</h2>
-                <p class="muted">Controls the stage preview only. Higher values cost more CPU and GPU.</p>
-              </div>
-            </div>
+        <nav id="settingsTabBar" class="subtabbar" role="tablist" aria-label="Settings sections">
+          <button id="settingsTabBtn-display" class="subtab is-active" role="tab" aria-selected="true" aria-controls="settingsPane-display" tabindex="0" data-settings-tab="display">Display</button>
+          <button id="settingsTabBtn-config" class="subtab" role="tab" aria-selected="false" aria-controls="settingsPane-config" tabindex="-1" data-settings-tab="config">Config</button>
+          <button id="settingsTabBtn-protected" class="subtab" role="tab" aria-selected="false" aria-controls="settingsPane-protected" tabindex="-1" data-settings-tab="protected">Protected channels</button>
+          <button id="settingsTabBtn-connection" class="subtab" role="tab" aria-selected="false" aria-controls="settingsPane-connection" tabindex="-1" data-settings-tab="connection">Connection</button>
+          <button id="settingsTabBtn-shortcuts" class="subtab" role="tab" aria-selected="false" aria-controls="settingsPane-shortcuts" tabindex="-1" data-settings-tab="shortcuts">Shortcuts</button>
+        </nav>
+
+        <div class="settings-body">
+          <section id="settingsPane-display" class="settings-pane" role="tabpanel" aria-labelledby="settingsTabBtn-display" data-settings-pane="display">
+            <p class="pane-lede">Stage preview only. Higher values cost more CPU and GPU.</p>
 
             <div class="setting-block">
               <div class="setting-copy">
                 <h3>Preview frame rate</h3>
-                <p>Maximum stage draws per second while the stage is visible. Press Enter to apply a custom value.</p>
+                <p>Most stage draws per second. Enter applies a custom value (5 to 240).</p>
               </div>
               <div id="settingsFpsControl" class="fps-control"></div>
             </div>
@@ -2856,35 +2999,29 @@
             <div class="setting-block">
               <div class="setting-copy">
                 <h3>Graphics quality</h3>
-                <p>Low disables pool ellipses and lowers the backing-store resolution. Auto changes quality only, never your frame-rate target.</p>
+                <p>Low drops floor pools and renders at lower resolution. Auto never touches the frame-rate target.</p>
               </div>
               <div id="settingsQualityControl" class="fps-control"></div>
             </div>
 
             <div class="setting-block">
               <div class="setting-copy">
-                <h3>Stage beam geometry</h3>
-                <p>Physical follows the Aim calibration and each head's mount height. Auto uses the physical preview only while Aim is active.</p>
+                <h3>Beam geometry</h3>
+                <p>Physical uses the Aim calibration and each head's mount height. Auto uses it only while Aim is on.</p>
               </div>
               <div id="settingsGeometryControl" class="fps-control"></div>
             </div>
 
             <div class="readout-panel">
-              <div class="section-head"><h3>Live readout</h3><span class="micro-label">Stage only</span></div>
+              <h3>Live readout</h3>
               <dl id="settingsPerf" class="perf-grid"></dl>
               <p id="settingsFpsHint" class="hint"></p>
-              <p id="settingsQualityHint" class="hint"></p>
-              <p id="settingsTelemetryHint" class="hint">Telemetry arrives at about 30 Hz and DMX output changes at about 45 Hz. A higher preview rate smooths dragging and UI motion; it does not show more light data.</p>
+              <p id="settingsTelemetryHint" class="hint">Telemetry runs at about 30 Hz and DMX at about 45 Hz, so a faster preview only smooths motion.</p>
             </div>
           </section>
 
-          <section class="panel settings-section" aria-labelledby="settingsConfigTitle">
-            <div class="section-head">
-              <div>
-                <h2 id="settingsConfigTitle">Config</h2>
-                <p class="muted">Upload or export the live configuration. Drop a config.json anywhere on the top bar.</p>
-              </div>
-            </div>
+          <section id="settingsPane-config" class="settings-pane" role="tabpanel" aria-labelledby="settingsTabBtn-config" data-settings-pane="config" hidden>
+            <p class="pane-lede">Upload or export the live config. You can also drop a config.json on the top bar.</p>
             <div class="config-actions">
               <input id="configFileInput" type="file" accept=".json,application/json" hidden onchange="handleConfigFileSelected(event)" />
               <button class="primary icon-text" onclick="document.getElementById('configFileInput').click()" title="Upload or drop a config.json file">
@@ -2895,16 +3032,11 @@
               </button>
               <span class="config-version">Loaded <span id="configVersionText">v1</span></span>
             </div>
-            <p class="hint">Accepted format is the existing config.json schema. Uploads apply live to the stage and audio engine.</p>
+            <p class="hint">Uploads apply live to the stage and audio engine.</p>
           </section>
 
-          <section class="panel settings-section" aria-labelledby="settingsProtectedTitle">
-            <div class="section-head">
-              <div>
-                <h2 id="settingsProtectedTitle">Protected channels</h2>
-                <p class="muted">DMX channels the app must never drive, in any mode.</p>
-              </div>
-            </div>
+          <section id="settingsPane-protected" class="settings-pane" role="tabpanel" aria-labelledby="settingsTabBtn-protected" data-settings-pane="protected" hidden>
+            <p class="pane-lede">DMX channels the app never drives, in any mode.</p>
             <div id="protectedRows" class="protected-rows"></div>
             <div class="protected-actions">
               <button class="icon-text" onclick="addProtectedRow()" title="Add a protected channel row">
@@ -2912,32 +3044,20 @@
               </button>
               <span id="protectedError" class="protected-error" role="status"></span>
             </div>
-            <p class="hint">Hold at 0 forces the channel to 0. Don't send leaves it at its current value. Scenes and functions running inside QLC+ are not affected.</p>
+            <p class="hint">Hold at 0 forces the channel to 0. Don't send leaves it where it is. Scenes and functions running inside QLC+ are not affected.</p>
           </section>
 
-          <section class="panel settings-section" aria-labelledby="settingsConnectionTitle">
-            <div class="section-head">
-              <div>
-                <h2 id="settingsConnectionTitle">Connection</h2>
-                <p class="muted">Status details for the server, QLC+, audio capture and telemetry.</p>
-              </div>
-            </div>
-            <p id="audioDeviceText" class="device-text">Audio loopback: initializing...</p>
+          <section id="settingsPane-connection" class="settings-pane" role="tabpanel" aria-labelledby="settingsTabBtn-connection" data-settings-pane="connection" hidden>
             <dl class="status-list">
               <div><dt>Python server</dt><dd id="pyStatusDetail">Disconnected</dd></div>
               <div><dt>QLC+ 5</dt><dd id="qlcStatusDetail">Disconnected</dd></div>
               <div><dt>Config</dt><dd id="configStatusDetail">v1</dd></div>
               <div><dt>Telemetry</dt><dd id="telemetryStatusDetail">Waiting</dd></div>
             </dl>
+            <p id="audioDeviceText" class="device-text">Audio loopback: initializing...</p>
           </section>
 
-          <section class="panel settings-section" aria-labelledby="settingsShortcutsTitle">
-            <div class="section-head">
-              <div>
-                <h2 id="settingsShortcutsTitle">Shortcuts</h2>
-                <p class="muted">Keyboard and pointer actions.</p>
-              </div>
-            </div>
+          <section id="settingsPane-shortcuts" class="settings-pane" role="tabpanel" aria-labelledby="settingsTabBtn-shortcuts" data-settings-pane="shortcuts" hidden>
             <dl class="shortcut-list">
               <div><dt><kbd>1</kbd> - <kbd>6</kbd></dt><dd>Switch tabs</dd></div>
               <div><dt><kbd>Esc</kbd></dt><dd>Close the frame-rate popover or fullscreen faders</dd></div>
@@ -3246,6 +3366,304 @@
       spectrum_cfg: { bins: 96, min_hz: 20, max_hz: 20000, floor_db: -90 }
     };
 
+    // ---- Audio tab: live output scope, response preview, status ----
+    // The scope and preview use the same dimmer formula as the server's wash
+    // look (audio_mode, min/max brightness, kick lift, presence), so what you
+    // see here is what the fixtures get.
+    const AUD_SCOPE_MS = 8000;
+    const audUi = {
+      samples: [],
+      prevBeat: 0,
+      scopeRaf: 0,
+      beatTimer: 0,
+      device: "",
+      resizeObs: null
+    };
+
+    function audClamp(v, lo, hi) {
+      const n = Number(v);
+      return Math.max(lo, Math.min(hi, Number.isFinite(n) ? n : lo));
+    }
+
+    function audShapeCurve(v, curve) {
+      const x = audClamp(v, 0, 1);
+      if (curve === "cubic") return Math.pow(x, 1.85);
+      if (curve === "log") return 1 - Math.pow(1 - x, 2.2);
+      return x;
+    }
+
+    function audWashLevel(bass, beat, presence, cfg) {
+      const low = audClamp(cfg.min_brightness ?? 0.30, 0, 0.90);
+      const high = Math.max(low + 0.05, audClamp(cfg.max_brightness ?? 0.72, 0, 1));
+      const kick = Number(cfg.kick_boost ?? 0.35);
+      const lift = cfg.audio_mode === "bass_pulse"
+        ? Math.min(1, beat * kick * 1.6 + bass * 0.25)
+        : Math.min(1, bass * 0.45 + beat * kick);
+      return audClamp((low + lift * (high - low)) * presence, 0, 1);
+    }
+
+    // Steady four-on-the-floor kick over a light bassline, stepped at the
+    // capture block rate (1024 samples at 48 kHz) like the server's loop.
+    function audSimulate(cfg, seconds = 2, bpm = 120) {
+      const dt = 1024 / 48000;
+      const period = 60 / bpm;
+      const attack = audClamp(cfg.attack_rate ?? 0.32, 0.05, 1);
+      const decay = audClamp(cfg.decay ?? 0.88, 0.5, 0.995);
+      const curve = cfg.decay_curve || "exp";
+      const holdS = audClamp(cfg.peak_hold_ms ?? 90, 0, 2000) / 1000;
+      const beatDecay = audClamp(cfg.beat_decay ?? 0.84, 0.55, 0.99);
+      const kickTau = (0.04 + (beatDecay - 0.55) / 0.44 * 0.20) * (1 + holdS);
+      const steps = Math.round(seconds / dt);
+      const out = [];
+      let env = 0;
+      let holdUntil = 0;
+      let kick = 0;
+      for (let i = 0; i < steps * 2; i += 1) {
+        const t = i * dt;
+        const phase = t % period;
+        const onset = phase < dt;
+        const target = phase < 0.08 ? 1 : 0.18;
+        if (target >= env) {
+          env += (target - env) * attack;
+          holdUntil = t + holdS;
+        } else if (t >= holdUntil) {
+          if (curve === "linear") env = Math.max(target, env - Math.max(0.002, (1 - decay) * 0.65));
+          else env += (target - env) * (1 - decay);
+        }
+        if (onset) kick = Math.max(kick, 0.9);
+        else kick *= Math.exp(-dt / kickTau);
+        if (i >= steps) {
+          out.push({
+            t: t - seconds,
+            v: audWashLevel(audShapeCurve(env, curve), audShapeCurve(kick, curve), 1, cfg),
+            k: onset
+          });
+        }
+      }
+      return out;
+    }
+
+    function audFit(canvasId) {
+      const canvas = document.getElementById(canvasId);
+      if (!canvas || !canvas.parentElement) return null;
+      const rect = canvas.parentElement.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) return null;
+      const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      const pw = Math.round(rect.width * dpr);
+      const ph = Math.round(rect.height * dpr);
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, rect.width, rect.height);
+      return { ctx, w: rect.width, h: rect.height };
+    }
+
+    // Shared frame: level grid, plus dashed lines at Base glow and Max.
+    function audDrawFrame(ctx, w, h, pad) {
+      const y = v => pad + (1 - v) * (h - pad * 2);
+      ctx.strokeStyle = "rgba(255,255,255,0.05)";
+      ctx.lineWidth = 1;
+      for (const v of [0.25, 0.5, 0.75]) {
+        ctx.beginPath();
+        ctx.moveTo(0, Math.round(y(v)) + 0.5);
+        ctx.lineTo(w, Math.round(y(v)) + 0.5);
+        ctx.stroke();
+      }
+      const low = audClamp(state.min_brightness ?? 0.30, 0, 0.90);
+      const high = Math.max(low + 0.05, audClamp(state.max_brightness ?? 0.72, 0, 1));
+      ctx.setLineDash([3, 4]);
+      ctx.strokeStyle = "rgba(161,161,170,0.45)";
+      ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillStyle = "rgba(161,161,170,0.8)";
+      ctx.textAlign = "right";
+      for (const [v, name] of [[low, "base"], [high, "max"]]) {
+        const yy = Math.round(y(v)) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(0, yy);
+        ctx.lineTo(w, yy);
+        ctx.stroke();
+        ctx.fillText(name, w - 4, name === "max" ? yy - 3 : yy + 11);
+      }
+      ctx.setLineDash([]);
+      return y;
+    }
+
+    function audDrawTrace(ctx, pts, y, h, pad) {
+      if (pts.length < 2) return;
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], y(pts[0][1]));
+      for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i][0], y(pts[i][1]));
+      ctx.lineTo(pts[pts.length - 1][0], h - pad);
+      ctx.lineTo(pts[0][0], h - pad);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(14,165,233,0.16)";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], y(pts[0][1]));
+      for (let i = 1; i < pts.length; i += 1) ctx.lineTo(pts[i][0], y(pts[i][1]));
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.5;
+      ctx.lineJoin = "round";
+      ctx.stroke();
+    }
+
+    function audDrawKicks(ctx, xs, h) {
+      ctx.fillStyle = "rgba(245,158,11,0.85)";
+      for (const x of xs) ctx.fillRect(Math.round(x) - 1, h - 5, 2, 5);
+    }
+
+    function audDrawShape() {
+      if (activeTab !== "audio" || document.hidden) return;
+      const fit = audFit("audShape");
+      if (!fit) return;
+      const { ctx, w, h } = fit;
+      const pad = 6;
+      const y = audDrawFrame(ctx, w, h, pad);
+      const sim = audSimulate(state);
+      const span = sim.length ? sim[sim.length - 1].t || 1 : 1;
+      audDrawTrace(ctx, sim.map(p => [(p.t / span) * w, p.v]), y, h, pad);
+      audDrawKicks(ctx, sim.filter(p => p.k).map(p => (p.t / span) * w), h);
+      let lo = 1;
+      let hi = 0;
+      for (const p of sim) {
+        if (p.v < lo) lo = p.v;
+        if (p.v > hi) hi = p.v;
+      }
+      const label = document.getElementById("audShapeVal");
+      if (label) label.textContent = sim.length ? `${Math.round(lo * 100)}–${Math.round(hi * 100)}%` : "";
+    }
+
+    function audDrawScope() {
+      audUi.scopeRaf = 0;
+      if (activeTab !== "audio" || document.hidden) return;
+      const fit = audFit("audScope");
+      if (!fit) return;
+      const { ctx, w, h } = fit;
+      const pad = 6;
+      const y = audDrawFrame(ctx, w, h, pad);
+      const now = performance.now();
+      const x = t => w - ((now - t) / AUD_SCOPE_MS) * w;
+      const pts = [];
+      const kicks = [];
+      for (const s of audUi.samples) {
+        const xx = x(s.t);
+        if (xx < -4) continue;
+        pts.push([xx, s.v]);
+        if (s.k) kicks.push(xx);
+      }
+      audDrawTrace(ctx, pts, y, h, pad);
+      audDrawKicks(ctx, kicks, h);
+    }
+
+    function audRequestScope() {
+      if (audUi.scopeRaf || activeTab !== "audio" || document.hidden) return;
+      audUi.scopeRaf = requestAnimationFrame(audDrawScope);
+    }
+
+    function audFlashBeat() {
+      const dot = document.getElementById("audBeatDot");
+      if (!dot || activeTab !== "audio") return;
+      dot.classList.add("is-on");
+      clearTimeout(audUi.beatTimer);
+      audUi.beatTimer = setTimeout(() => dot.classList.remove("is-on"), 90);
+    }
+
+    function audOnTelemetry(msg) {
+      if (typeof msg.audio_device === "string") audUi.device = msg.audio_device;
+      const on = !!state.audio_enabled && state.audio_available !== false;
+      const beat = on ? Number(msg.beat) || 0 : 0;
+      const bass = on ? Number(msg.bass) || 0 : 0;
+      const presence = typeof msg.presence === "number" ? msg.presence : 1;
+      const kick = on && beat > 0.3 && beat - audUi.prevBeat > 0.12;
+      audUi.prevBeat = beat;
+      const v = on ? audWashLevel(bass, beat, presence, state) : 0;
+      const now = performance.now();
+      audUi.samples.push({ t: now, v, k: kick });
+      while (audUi.samples.length && now - audUi.samples[0].t > AUD_SCOPE_MS + 500) audUi.samples.shift();
+      if (activeTab !== "audio" || document.hidden) return;
+      if (kick) audFlashBeat();
+      const out = document.getElementById("audOutVal");
+      const text = on ? `${Math.round(v * 100)}%` : "--";
+      if (out && out.textContent !== text) out.textContent = text;
+      audSyncStatus();
+      audRequestScope();
+    }
+
+    function audSyncStatus() {
+      const el = document.getElementById("audState");
+      if (!el) return;
+      let key = "off";
+      let text = "Off";
+      if (!liveConnected) { key = "offline"; text = "Offline"; }
+      else if (state.audio_available === false) { key = "na"; text = "No input"; }
+      else if (state.audio_paused_by_blackout) { key = "paused"; text = "Paused by blackout"; }
+      else if (state.audio_enabled) { key = "live"; text = "Live"; }
+      if (el.dataset.state !== key) el.dataset.state = key;
+      if (el.textContent !== text) el.textContent = text;
+      const src = document.getElementById("audSource");
+      const srcText = state.audio_available === false
+        ? (state.audio_error || "No audio input")
+        : (audUi.device ? `Loopback: ${audUi.device}` : "System audio loopback");
+      if (src && src.textContent !== srcText) {
+        src.textContent = srcText;
+        src.title = srcText;
+      }
+    }
+
+    function audSyncBpm(beat) {
+      const el = document.getElementById("audBpm");
+      if (!el) return;
+      const text = beat && Number.isFinite(beat.bpm) ? `${beat.bpm.toFixed(0)} BPM` : "-- BPM";
+      if (el.textContent !== text) el.textContent = text;
+    }
+
+    function audSyncSliders() {
+      document.querySelectorAll(".aud-ctl input[type=range]").forEach((input) => {
+        const min = Number(input.min) || 0;
+        const max = Number(input.max) || 1;
+        const pct = ((Number(input.value) - min) / ((max - min) || 1)) * 100;
+        input.style.setProperty("--p", `${audClamp(pct, 0, 100).toFixed(1)}%`);
+      });
+    }
+
+    function audOnSettingsChanged() {
+      audSyncSliders();
+      audDrawShape();
+      audRequestScope();
+    }
+
+    function audOnTabShown() {
+      audSyncStatus();
+      audOnSettingsChanged();
+    }
+
+    function audInit() {
+      const panel = document.getElementById("tab-audio");
+      if (!panel) return;
+      // Double-click a slider to put it back to its default.
+      panel.addEventListener("dblclick", (event) => {
+        const input = event.target;
+        if (!(input instanceof HTMLInputElement) || input.type !== "range" || !input.dataset.default) return;
+        input.value = input.dataset.default;
+        pushAudioConfig();
+      });
+      if (window.ResizeObserver) {
+        audUi.resizeObs = new ResizeObserver(() => {
+          if (activeTab !== "audio") return;
+          audDrawShape();
+          audRequestScope();
+        });
+        for (const id of ["audShapeWrap", "audScopeWrap"]) {
+          const el = document.getElementById(id);
+          if (el) audUi.resizeObs.observe(el);
+        }
+      }
+      audSyncSliders();
+    }
+
     const ENVELOPE_PRESETS = {
       punchy: { attack_rate: 0.72, decay: 0.72, beat_decay: 0.68, peak_hold_ms: 40, decay_curve: "exp" },
       balanced: { attack_rate: 0.32, decay: 0.88, beat_decay: 0.84, peak_hold_ms: 90, decay_curve: "exp" },
@@ -3262,6 +3680,7 @@
     }
 
     function syncEnvelopeChips() {
+      let matched = "";
       document.querySelectorAll("#envelopePresets button[data-envelope]").forEach((btn) => {
         const p = ENVELOPE_PRESETS[btn.dataset.envelope];
         const on = !!p &&
@@ -3271,7 +3690,10 @@
           Number(state.peak_hold_ms ?? -1) === p.peak_hold_ms &&
           (state.decay_curve || "exp") === p.decay_curve;
         btn.classList.toggle("is-active", on);
+        if (on) matched = btn.textContent;
       });
+      const note = document.getElementById("audPresetName");
+      if (note) note.textContent = matched ? "" : "Custom";
     }
 
     function syncSelectTitles() {
@@ -3495,6 +3917,7 @@
       if (banner) banner.hidden = connected;
       document.body.classList.toggle("is-offline", !connected);
       eqHandleConnection(connected);
+      audSyncStatus();
       updateTelemetryRateUi();
       refreshSettingsDetails();
     }
@@ -3580,6 +4003,8 @@
           nodeUiOnSnapshot(msg.nodes, msg);
           if (msg.aim) aimApplySnapshot(msg.aim);
           if (msg.aim_cfg) aimApplyConfig(msg.aim_cfg);
+          if (msg.ml_cfg) mlSyncControls(msg.ml_cfg);
+          if (msg.ml) mlRender(msg.ml);
           eqOnSnapshot();
           if (typeof msg.audio_paused_by_blackout === "boolean") {
             setAudioPauseHint(msg.audio_paused_by_blackout);
@@ -3640,6 +4065,7 @@
           }
           updateBadge("qlcBadge", msg.qlc_connected, "QLC+ 5");
           nodeUiOnTelemetry(msg);
+          if (msg.ml) mlRender(msg.ml);
           // Live Aim target for the Stage view (pop-outs included). The
           // server omits the key while Aim is off.
           if (msg.aim && typeof msg.aim === "object") {
@@ -3714,6 +4140,7 @@
             if (activeTab === "scenes") renderScenes();
           }
           eqOnTelemetry(msg);
+          audOnTelemetry(msg);
         }
       };
     }
@@ -3736,6 +4163,79 @@
         scheduleReconnect();
       }
     }, 500);
+
+    // ---- Music analysis (BeatNet / madmom beats, PANNs / YAMNet tags, auto scenes)
+    const ML_BACKEND_NAMES = { beatnet: "BeatNet", madmom: "madmom", panns: "PANNs", yamnet: "YAMNet" };
+
+    function mlStateText(part, extra) {
+      if (!part || !part.state || part.state === "off") return "Off";
+      const name = ML_BACKEND_NAMES[part.backend] || "";
+      if (part.state === "unavailable") return "Not installed";
+      if (part.state === "running") return extra ? `${name} · ${extra}` : name;
+      return name ? `${name} · ${part.state}` : part.state;
+    }
+
+    function mlSetText(id, text) {
+      const el = document.getElementById(id);
+      if (el && el.textContent !== text) el.textContent = text;
+    }
+
+    function mlRender(ml) {
+      if (!ml || typeof ml !== "object") return;
+      const beat = ml.beat || {};
+      const tags = ml.tags || {};
+      const scene = ml.scene || {};
+      mlSetText("mlBeat", mlStateText(beat, beat.driving ? "driving Kick" : "standby"));
+      mlSetText("mlTempo", Number.isFinite(beat.bpm) ? `${beat.bpm.toFixed(1)} BPM` : "--");
+      mlSetText("mlBar", Number.isFinite(beat.bar_pos) ? `beat ${beat.bar_pos}` : "");
+      audSyncBpm(beat);
+      const labels = Array.isArray(tags.labels) ? tags.labels : [];
+      const tagText = labels.length
+        ? labels.slice(0, 3).map(item => `${item[0]} ${Math.round(Number(item[1]) * 100)}%`).join(", ")
+        : (tags.state === "running" ? "listening..." : mlStateText(tags));
+      mlSetText("mlTags", tagText);
+      let sceneText = "Off";
+      if (scene.enabled) {
+        sceneText = scene.applied || scene.active || "waiting for a match";
+        if (scene.candidate) sceneText += ` (next: ${scene.candidate})`;
+      }
+      mlSetText("mlScene", sceneText);
+      const errors = [beat, tags]
+        .filter(part => part.error && (part.state === "unavailable" || part.state === "error"))
+        .map(part => part.error);
+      const errEl = document.getElementById("mlError");
+      if (errEl) {
+        const text = errors.join(" | ");
+        if (errEl.textContent !== text) errEl.textContent = text;
+        errEl.hidden = !text;
+      }
+    }
+
+    function mlSyncControls(cfg) {
+      if (!cfg || typeof cfg !== "object") return;
+      const pairs = [
+        ["mlBeatTracker", cfg.beat_tracker],
+        ["mlBeatSource", cfg.beat_source],
+        ["mlClassifier", cfg.classifier],
+      ];
+      for (const [id, value] of pairs) {
+        const el = document.getElementById(id);
+        if (el && typeof value === "string" && document.activeElement !== el) el.value = value;
+      }
+      const scenes = document.getElementById("mlScenes");
+      if (scenes) scenes.checked = !!cfg.scenes_enabled;
+    }
+
+    function mlPush() {
+      const value = id => (document.getElementById(id) || {}).value;
+      sendMsg({
+        type: "set_ml",
+        beat_tracker: value("mlBeatTracker"),
+        beat_source: value("mlBeatSource"),
+        classifier: value("mlClassifier"),
+        scenes_enabled: !!(document.getElementById("mlScenes") || {}).checked,
+      });
+    }
 
     function sendMsg(obj) {
       if (!liveConnected) return false;
@@ -3887,6 +4387,7 @@
 
       syncEnvelopeChips();
       syncSelectTitles();
+      audOnSettingsChanged();
     }
 
     function setAudioEnabled(enabled, wasEnabled, local) {
@@ -3961,6 +4462,8 @@
         trusses: state.trusses,
         fixtures: state.fixtures
       });
+      syncEnvelopeChips();
+      audOnSettingsChanged();
     }
 
     // --- Addable Truss Rows Management ---
@@ -5298,7 +5801,7 @@
     function renderScenes() {
       const grid = document.getElementById("scenesGrid");
       if (!state.functions || state.functions.length === 0) {
-        grid.innerHTML = `<div style="color:var(--muted); font-size:0.82rem;">No scenes found in QLC+ 5 yet.</div>`;
+        grid.innerHTML = `<div class="empty-state">No scenes in QLC+ yet. Make one in QLC+, then press Sync list.</div>`;
         return;
       }
       grid.innerHTML = state.functions.map(fn => `
@@ -6213,7 +6716,6 @@
             </label>
           `).join("")}
         </div>
-        <p class="hint">Low removes floor pools and lowers the backing-store resolution. Auto changes quality only, never the frame-rate target.</p>
       `;
     }
 
@@ -6281,7 +6783,6 @@
             </label>
           `).join("")}
         </div>
-        <p class="hint">Physical follows the Aim calibration and each head's mount height. Auto uses it only while Aim is active.</p>
       `;
     }
 
@@ -6746,6 +7247,7 @@
         // first paint is already the real size.
         eqResize();
         eqRequestDraw();
+        audOnTabShown();
       } else {
         eqStopLoop();
       }
@@ -6811,6 +7313,51 @@
           activateTab(TAB_ORDER[nextIdx], { focusTab: true });
         });
       }
+    }
+
+    // ---- Settings sub-tabs ----
+    const SETTINGS_TAB_ORDER = ["display", "config", "protected", "connection", "shortcuts"];
+    const LS_SETTINGS_TAB = "lc.settingsTab.v1";
+    let activeSettingsTab = "display";
+
+    function activateSettingsTab(name, options = {}) {
+      const next = SETTINGS_TAB_ORDER.includes(name) ? name : "display";
+      activeSettingsTab = next;
+      storageSet(LS_SETTINGS_TAB, next);
+      document.querySelectorAll("#settingsTabBar .subtab").forEach((btn) => {
+        const on = btn.dataset.settingsTab === next;
+        btn.classList.toggle("is-active", on);
+        btn.setAttribute("aria-selected", on ? "true" : "false");
+        btn.tabIndex = on ? 0 : -1;
+        if (on && options.focus) btn.focus({ preventScroll: true });
+      });
+      document.querySelectorAll("[data-settings-pane]").forEach((pane) => {
+        pane.hidden = pane.dataset.settingsPane !== next;
+      });
+    }
+
+    function initSettingsTabs() {
+      const bar = document.getElementById("settingsTabBar");
+      if (!bar) return;
+      bar.addEventListener("click", (event) => {
+        const btn = event.target.closest && event.target.closest(".subtab");
+        if (btn) activateSettingsTab(btn.dataset.settingsTab);
+      });
+      bar.addEventListener("keydown", (event) => {
+        const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+        if (!keys.includes(event.key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const n = SETTINGS_TAB_ORDER.length;
+        const idx = SETTINGS_TAB_ORDER.indexOf(activeSettingsTab);
+        let nextIdx = idx;
+        if (event.key === "ArrowLeft") nextIdx = (idx - 1 + n) % n;
+        if (event.key === "ArrowRight") nextIdx = (idx + 1) % n;
+        if (event.key === "Home") nextIdx = 0;
+        if (event.key === "End") nextIdx = n - 1;
+        activateSettingsTab(SETTINGS_TAB_ORDER[nextIdx], { focus: true });
+      });
+      activateSettingsTab(storageGet(LS_SETTINGS_TAB) || "display");
     }
 
     // Tab shortcuts are ignored while typing in a control.
@@ -7935,6 +8482,7 @@
       pointerDown: false,
       hoverU: null,
       peaksOn: false,
+      shape: "soft",
       resizeObserver: null,
       reducedMotion: { matches: false }
     };
@@ -7973,6 +8521,38 @@
         { name: "Mid", hz: range(source.mid_hz, fallback.mid_hz), rgb: "16,185,129", level: () => latestMeters.Mid },
         { name: "High", hz: range(source.high_hz, fallback.high_hz), rgb: "14,165,233", level: () => latestMeters.High }
       ];
+    }
+
+    // Spectrum shape. Sharp: raw bins, no easing, straight segments, and the
+    // canvas only redraws when telemetry arrives (cheapest). Soft: the
+    // original look. Smooth: wider blur and a slower fall.
+    const EQ_SHAPES = ["sharp", "soft", "smooth"];
+
+    function eqShapeOf(raw) {
+      return EQ_SHAPES.includes(raw) ? raw : "soft";
+    }
+
+    function eqShapeTiming(shape, reducedMotion) {
+      if (shape === "sharp") return { attackTau: 0, releaseTau: 0 };
+      if (shape === "smooth") return { attackTau: 0.06, releaseTau: reducedMotion ? 0.45 : 0.3 };
+      return { attackTau: 0.035, releaseTau: reducedMotion ? 0.35 : 0.18 };
+    }
+
+    function eqBlur(src, dst, shape) {
+      const n = src.length;
+      if (shape === "sharp") {
+        for (let i = 0; i < n; i += 1) dst[i] = src[i];
+        return dst;
+      }
+      const at = (i) => src[Math.max(0, Math.min(n - 1, i))];
+      if (shape === "smooth") {
+        for (let i = 0; i < n; i += 1) {
+          dst[i] = (at(i - 2) + 4 * at(i - 1) + 6 * at(i) + 4 * at(i + 1) + at(i + 2)) / 16;
+        }
+        return dst;
+      }
+      for (let i = 0; i < n; i += 1) dst[i] = (at(i - 1) + 2 * at(i) + at(i + 1)) / 4;
+      return dst;
     }
 
     function eqFreqToX(freq, cfg, plotW) {
@@ -8087,14 +8667,13 @@
         ? eqClamp((now - eqUi.lastFrame) / 1000, 0.001, 0.1)
         : 1 / 60;
       eqUi.lastFrame = now;
-      const attackTau = 0.035;
-      const releaseTau = eqUi.reducedMotion.matches ? 0.35 : 0.18;
+      const { attackTau, releaseTau } = eqShapeTiming(eqUi.shape, eqUi.reducedMotion.matches);
       let peaksMoving = false;
       for (let i = 0; i < n; i += 1) {
         const target = eqClamp(eqNum(data[i], 0) / 255, 0, 1);
         const current = eqUi.smooth[i] || 0;
         const tau = target > current ? attackTau : releaseTau;
-        const k = 1 - Math.exp(-dt / tau);
+        const k = tau > 0 ? 1 - Math.exp(-dt / tau) : 1;
         const next = current + (target - current) * k;
         eqUi.smooth[i] = next;
 
@@ -8112,13 +8691,9 @@
           peaksMoving = true;
         }
       }
-      for (let i = 0; i < n; i += 1) {
-        const a = eqUi.smooth[Math.max(0, i - 1)];
-        const b = eqUi.smooth[i];
-        const c = eqUi.smooth[Math.min(n - 1, i + 1)];
-        eqUi.display[i] = (a + 2 * b + c) / 4;
-      }
-      return peaksMoving;
+      eqBlur(eqUi.smooth, eqUi.display, eqUi.shape);
+      // Hidden peaks still track, but should not keep the canvas animating.
+      return peaksMoving && eqUi.peaksOn;
     }
 
     function eqSettled() {
@@ -8131,7 +8706,7 @@
       return true;
     }
 
-    function eqPath(ctx, points, closeToBottom, plotH) {
+    function eqPath(ctx, points, closeToBottom, plotH, straight) {
       if (!points.length) return;
       ctx.beginPath();
       if (closeToBottom) {
@@ -8141,6 +8716,10 @@
         ctx.moveTo(points[0].x, points[0].y);
       }
       for (let i = 1; i < points.length - 1; i += 1) {
+        if (straight) {
+          ctx.lineTo(points[i].x, points[i].y);
+          continue;
+        }
         const mx = (points[i].x + points[i + 1].x) / 2;
         const my = (points[i].y + points[i + 1].y) / 2;
         ctx.quadraticCurveTo(points[i].x, points[i].y, mx, my);
@@ -8254,13 +8833,14 @@
       }
 
       // Filled mountain with a thin bright outline.
-      eqPath(ctx, points, true, plotH);
+      const straight = eqUi.shape === "sharp";
+      eqPath(ctx, points, true, plotH, straight);
       const fill = ctx.createLinearGradient(0, 0, 0, plotH);
       fill.addColorStop(0, "rgba(148, 176, 196, 0.34)");
       fill.addColorStop(1, "rgba(148, 176, 196, 0.06)");
       ctx.fillStyle = fill;
       ctx.fill();
-      eqPath(ctx, points, false, plotH);
+      eqPath(ctx, points, false, plotH, straight);
       ctx.strokeStyle = "rgba(205, 222, 232, 0.9)";
       ctx.lineWidth = 1.5;
       ctx.stroke();
@@ -8274,7 +8854,7 @@
             y: plotH - eqClamp(eqUi.peaks[i], 0, 1) * plotH
           });
         }
-        eqPath(ctx, peakPoints, false, plotH);
+        eqPath(ctx, peakPoints, false, plotH, straight);
         ctx.strokeStyle = "rgba(205, 222, 232, 0.38)";
         ctx.lineWidth = 1;
         ctx.stroke();
@@ -8302,7 +8882,9 @@
       eqUi.draws += 1;
       window.__eqDraws = eqUi.draws;
       if (!live) return;
-      const settled = now - eqUi.lastDataAt > 300 && eqSettled() && !peaksMoving;
+      // Sharp has no easing, so it draws once per telemetry frame and stops.
+      const quiet = eqUi.shape === "sharp" || now - eqUi.lastDataAt > 300;
+      const settled = quiet && eqSettled() && !peaksMoving;
       if (!settled) eqUi.raf = requestAnimationFrame(eqDraw);
     }
 
@@ -8353,6 +8935,14 @@
       eqRequestDraw();
     }
 
+    function eqSetShape(value) {
+      eqUi.shape = eqShapeOf(value);
+      try { localStorage.setItem("lc.eqShape", eqUi.shape); } catch (err) {}
+      const box = document.getElementById("eqShape");
+      if (box && box.value !== eqUi.shape) box.value = eqUi.shape;
+      eqRequestDraw();
+    }
+
     function eqClearData() {
       eqUi.hasData = false;
       eqUi.data = null;
@@ -8400,6 +8990,9 @@
       try { eqUi.peaksOn = localStorage.getItem("lc.eqPeaks") === "1"; } catch (err) {}
       const peaksBox = document.getElementById("eqPeaks");
       if (peaksBox) peaksBox.checked = eqUi.peaksOn;
+      try { eqUi.shape = eqShapeOf(localStorage.getItem("lc.eqShape")); } catch (err) {}
+      const shapeBox = document.getElementById("eqShape");
+      if (shapeBox) shapeBox.value = eqUi.shape;
 
       const canvas = eqUi.canvas;
       canvas.addEventListener("pointerdown", (event) => {
@@ -11022,6 +11615,8 @@
     inspectorInit();
     updateCompactLayout();
     eqInit();
+    audInit();
+    initSettingsTabs();
     initTabs();
     perfSetup();
     onTesterModeChange();

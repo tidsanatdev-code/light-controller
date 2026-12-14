@@ -60,6 +60,95 @@ All runtime data lives in `config/`:
 
 Fixture modes: `RGB` (3 ch), `DRGBW` (5 ch), `MOVING` (7 ch). Universes 1 to 4.
 
+## Music analysis (optional ML)
+
+`audio_ml.py` adds model-based analysis next to the built-in onset detector. All
+of it is optional: install what you want from `requirements-ml.txt`, and
+anything missing shows as "Not installed" in the Audio tab's **Music analysis**
+card while the app keeps working as before.
+
+First-time setup, once, from the repo root:
+
+```bash
+python setup_ml.py --install   # install requirements-ml.txt (uv if on PATH, else pip), then fetch model weights
+python setup_ml.py             # only check packages and fetch/resume the weights
+```
+
+It shows a progress bar with speed and time left, so the 327 MB PANNs download
+happens up front instead of in the background on the first start. If you skip it,
+the app still downloads the weights itself the first time the sound tagger starts,
+and the Audio tab shows the progress.
+
+| Part | Backends | What it does |
+| --- | --- | --- |
+| Beat tracker | BeatNet (causal particle filter, streamed every 20 ms) or madmom (RNN + DBN downbeat tracker on a sliding window) | Beats, downbeats, tempo. Both feed a predictive beat clock, so pulses land on the beat rather than when the tracker reports it. While locked it drives the Kick envelope and the node graph's beat hits |
+| Sound tagger | PANNs (Cnn14) or YAMNet | AudioSet tags such as "Techno", "Rock music" or "Speech", every 2 s |
+| Auto scenes | Rule based, in the spirit of Oculizer | Picks a look from the tags, tempo and energy |
+
+Settings live under `audio.ml` in `config/config.json` (defaults shown):
+
+```json
+"ml": {
+  "beat_tracker": "auto",
+  "beat_source": "auto",
+  "classifier": "auto",
+  "device": "cpu",
+  "cpu_threads": 1,
+  "scenes": { "enabled": false, "min_hold_sec": 20, "confirm_sec": 4, "rules": [ ... ] }
+}
+```
+
+- `beat_tracker`: `auto` (BeatNet, then madmom), `beatnet`, `madmom` or `off`.
+- `beat_source`: `auto` uses ML beats while the tracker found one in the last
+  2.5 s and falls back to the onset detector otherwise. `ml` always uses ML
+  beats, and `onset` always uses the onset detector.
+- `classifier`: `auto` (PANNs, then YAMNet), `panns`, `yamnet` or `off`.
+- `device`: `cpu` or `cuda`.
+- `cpu_threads`: CPU threads for torch/TensorFlow (1 to 16). Keep it at 1;
+  more threads mostly spin, and can push CPU use to 100%.
+
+Each scene rule names a look. A rule can use `look`, with the same keys as a
+preset (`audio_mode`, `kick_boost`, `decay`, `beat_decay`, `min_brightness`,
+`max_brightness` and so on), or `preset`, the name of a saved preset. A scene
+uses only the preset's look settings and never its trusses or fixtures.
+Conditions are optional:
+
+```json
+{ "name": "Club", "labels_any": ["Techno", "House music"], "min_score": 0.12,
+  "bpm_min": 110, "energy_min": 0.4, "look": { "audio_mode": "bass_pulse", "kick_boost": 0.6 } }
+```
+
+The first matching rule wins. A new scene must keep winning for `confirm_sec`,
+and the current one must have run for `min_hold_sec` before the look changes.
+Loading a preset by hand also holds off automatic scenes for `min_hold_sec`.
+Tick **Auto scenes** in the Audio tab to turn them on. The default rules cover
+speech, club, rock, hip hop, calm and high-energy music.
+
+Unlike Oculizer, which clusters EfficientAT embeddings, the scenes here are
+picked by readable rules over AudioSet tags. That way they work without
+training data.
+
+Install notes:
+
+- madmom is installed from GitHub and needs Cython and a C compiler. If its
+  build fails, run `python -m pip install cython numpy`, then retry with
+  `--no-build-isolation`.
+- If pip refuses BeatNet's old pins (`numba==0.54.1`), use
+  `python -m pip install --no-deps BeatNet`. pyaudio, which BeatNet imports, is
+  not needed: the app supplies a stand-in when it is missing.
+- PANNs needs 327 MB of weights in `models/` at the repo root (git-ignored).
+  `setup_ml.py` (or the app on first start) fetches them from a Hugging Face mirror
+  first, because the official host (Zenodo) is often throttled to well under
+  1 MB/s, and falls back to Zenodo.
+  Either way the file is checked against the MD5 published on the Zenodo record,
+  so a bad or altered file is deleted, not loaded. Downloads resume after drops and
+  restarts. You can also download `Cnn14_mAP=0.431.pth` yourself and put it in
+  that folder.
+
+Measured on a synthetic 120 BPM loop, pulses land within about 10 ms of the
+beat with madmom and about 30 ms with BeatNet, which locks after about 2 s
+(madmom after about 6 s).
+
 ## DMX output
 
 Pick the output with `output.backend` in `config/config.json`. It is read at start-up,
@@ -131,11 +220,15 @@ light-controller/
 ├── aim.py              Moving-head aiming maths
 ├── nodegraph.py        Node graph engine
 ├── spectrum.py         Audio spectrum analysis
+├── audio_ml.py         Optional ML beat tracking, sound tagging and auto scenes
+├── setup_ml.py         One-time setup for the optional ML (packages, model weights)
 ├── dmx_output.py       Direct Art-Net, sACN and USB DMX output backends
 ├── requirements.txt    Runtime dependencies
+├── requirements-ml.txt Optional ML packages (BeatNet, madmom, PANNs, YAMNet)
 ├── README.md           This file
 ├── AGENTS.md           Rules for AI coding agents working in this repo
 ├── config/             Runtime data: config.json, presets.json, nodes.json
+├── models/             Downloaded ML model weights (git-ignored, created on first use)
 ├── static/             Web UI (index.html, sw.js); static/vendor/ is third-party, do not edit
 ├── tests/              Python unit tests and test vectors
 │   └── js/             Node client tests and the optional Playwright check

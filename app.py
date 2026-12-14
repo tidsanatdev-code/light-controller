@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 import aim
+import audio_ml
 import dmx_output
 import nodegraph
 import spectrum
@@ -164,6 +165,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "tilt_db_per_oct": 3.0,
             "floor_db": -90.0,
         },
+        # Optional ML analysis (BeatNet / madmom beats, PANNs / YAMNet tags,
+        # automatic scenes). Missing packages leave the onset detector in charge.
+        "ml": copy.deepcopy(audio_ml.DEFAULT_CONFIG),
     },
     "lighting": {
         "audio_enabled": True,
@@ -896,6 +900,10 @@ class QlcEditDetector:
                     fresh.add(global_ch)
         return fresh
 
+    def has_holds(self) -> bool:
+        """True while any universe has a tentative edit awaiting confirmation."""
+        return any(self._holds.values())
+
     def is_held(self, global_ch: int, now: float, max_age: float) -> bool:
         """Per-channel check for a send that is already in flight."""
         for candidates in self._holds.values():
@@ -1030,6 +1038,11 @@ class RigState:
         # thread replaces the tuple in one assignment; nothing mutates it.
         self.spectrum_wanted: bool = False
         self.spectrum_bins: tuple[int, ...] = ()
+
+        # Bumped whenever audio.ml changes; ml_scene_loop hands the new
+        # settings to the analyzer. active_scene names the automatic look.
+        self.ml_config_version: int = 0
+        self.active_scene: str | None = None
 
         self.apply_config_dict(self.config, initial=True)
 
@@ -1189,6 +1202,10 @@ class RigState:
         self.config["audio"]["spectrum"] = copy.deepcopy(self.spectrum_config)
         self.spectrum_bins = tuple([0] * self.spectrum_config["bins"])
 
+        self.ml_config: dict[str, Any] = audio_ml.normalize_config(audio.get("ml"))
+        self.config["audio"]["ml"] = copy.deepcopy(self.ml_config)
+        self.ml_config_version += 1
+
         audio_enabled = bool(lighting.get("audio_enabled", True))
         self.audio_mode: str = str(lighting.get("audio_mode", "full"))
         self.min_brightness: float = finite_float(lighting.get("min_brightness", 0.30), 0.30)
@@ -1285,6 +1302,7 @@ class RigState:
         self.config["trusses"] = copy.deepcopy(self.trusses)
         self.config["fixtures"] = copy.deepcopy(self.fixtures)
         self.config["aim"] = copy.deepcopy(self.aim_config)
+        self.config["audio"]["ml"] = copy.deepcopy(self.ml_config)
         self.config.setdefault("output", {})["protected_channels"] = copy.deepcopy(
             self.protected_channels
         )
@@ -1296,6 +1314,8 @@ class RigState:
 
 
 state = RigState()
+# Worker threads start in lifespan; until then (and in tests) it is inert.
+music = audio_ml.MusicAnalyzer(state.ml_config)
 
 
 class QlcBridge:
@@ -1612,11 +1632,19 @@ class QlcBridge:
 
     def held_channels(self, now: float | None = None) -> set[int]:
         """Channels a pending QLC+ edit has temporarily removed from our output."""
+        # Fast path: with no pending edit there is nothing to hold, and the
+        # max-age lookup (env + fixture scan) would run every DMX frame.
+        if not self._detector.has_holds():
+            return set()
         if now is None:
             now = time.monotonic()
         return self._detector.held(now, self._hold_max_age())
 
     def is_held(self, global_ch: int, now: float | None = None) -> bool:
+        # Called once per channel per frame from set_channels; skip the
+        # max-age lookup entirely in the common no-hold case.
+        if not self._detector.has_holds():
+            return False
         if now is None:
             now = time.monotonic()
         return self._detector.is_held(global_ch, now, self._hold_max_age())
@@ -2137,6 +2165,8 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
     # Onset-driven kick envelope (time-based) so sustained bass cannot saturate it.
     kick_baseline = 0.01
     kick_env = 0.0
+    # Kick envelope driven by ML beats (BeatNet / madmom) when they own it.
+    ml_env = 0.0
     last_kick_time = 0.0
     prev_raw_bass = 0.0
     last_audio_time = 0.0
@@ -2253,6 +2283,8 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
                             dt = 0.05
                         # Peak Hold lengthens the kick tail instead of flat-holding it.
                         kick_tau = kick_release_tau(beat_decay) * (1.0 + state.peak_hold_ms / 1000.0)
+                        music.feed(mono, active_rate, now)
+                        ml_driving = music.drives_beat(now)
 
                         if rms < state.noise_gate:
                             smooth_bass, hold_bass = step_band_envelope(
@@ -2303,7 +2335,8 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
                                 if pulse > kick_env:
                                     kick_env = pulse
                                 onset = True
-                                state.beat_count += 1
+                                if not ml_driving:
+                                    state.beat_count += 1
                                 if DEBUG_KICK:
                                     dbg_onsets += 1
                             if not onset:
@@ -2323,7 +2356,14 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
                         state.bass = shape_envelope_curve(smooth_bass, curve)
                         state.mid = shape_envelope_curve(smooth_mid, curve)
                         state.high = shape_envelope_curve(smooth_high, curve)
-                        state.beat = shape_envelope_curve(kick_env, curve)
+                        # ML beats are always drained; they only drive the
+                        # Kick envelope (and node beat hits) while trusted.
+                        ml_env *= math.exp(-dt / kick_tau)
+                        for strength in music.take_beats(now):
+                            if ml_driving:
+                                ml_env = max(ml_env, strength)
+                                state.beat_count += 1
+                        state.beat = shape_envelope_curve(ml_env if ml_driving else kick_env, curve)
                         state.presence = presence
                         if DEBUG_KICK:
                             dbg_frames += 1
@@ -2551,14 +2591,18 @@ def apply_manual_channels(
     """Overlay manual per-channel values on an audio frame, in place."""
     if not manual:
         return updates
+    # Index the frame once so each override is O(1) instead of a scan of the
+    # whole frame (a full desk of faders made this O(manual * frame)).
+    positions: dict[int, list[int]] = {}
+    for i, (ch, _old) in enumerate(updates):
+        positions.setdefault(ch, []).append(i)
     for (universe, channel), value in manual.items():
         global_ch = (universe - 1) * 512 + channel
-        replaced = False
-        for i, (ch, _old) in enumerate(updates):
-            if ch == global_ch:
-                updates[i] = (ch, value)
-                replaced = True
-        if not replaced:
+        found = positions.get(global_ch)
+        if found:
+            for i in found:
+                updates[i] = (updates[i][0], value)
+        else:
             updates.append((global_ch, value))
     return updates
 
@@ -2732,6 +2776,7 @@ async def telemetry_loop() -> None:
     # change, which keeps the 30 Hz payload small and avoids re-serializing it.
     last_functions_version = state.functions_version
     last_spectrum: tuple[int, ...] | None = None
+    last_ml: dict[str, Any] | None = None
 
     while True:
         next_push += interval
@@ -2765,6 +2810,9 @@ async def telemetry_loop() -> None:
             "mid": round(state.mid, 3) if state.audio_enabled else 0.0,
             "high": round(state.high, 3) if state.audio_enabled else 0.0,
             "beat": round(state.beat, 3) if state.audio_enabled else 0.0,
+            # Lets the Audio tab plot the wash dimmer with the same fade-out
+            # the fixtures get when the music stops.
+            "presence": round(state.presence, 3) if state.audio_enabled else 0.0,
             "nodes_enabled": state.nodes.enabled,
             "nodes_fault": state.nodes.fault,
             "nodes_guard": state.nodes.guard_active,
@@ -2788,10 +2836,22 @@ async def telemetry_loop() -> None:
         if spectrum_active and spectrum_bins and spectrum_bins != last_spectrum:
             payload["spectrum"] = list(spectrum_bins)
             last_spectrum = spectrum_bins
+        # ML status changes a few times per second at most; send on change.
+        ml_status = ml_status_payload(now)
+        if ml_status != last_ml:
+            payload["ml"] = ml_status
+            last_ml = ml_status
         await ui_hub.broadcast(payload)
         delay = next_push - time.monotonic()
         if delay > 0:
             await asyncio.sleep(delay)
+
+
+def ml_status_payload(now: float | None = None) -> dict[str, Any]:
+    """Analyzer status plus the automatic scene the server applied last."""
+    status = music.status(time.monotonic() if now is None else now)
+    status["scene"]["applied"] = state.active_scene
+    return status
 
 
 def get_full_snapshot() -> dict[str, Any]:
@@ -2824,6 +2884,8 @@ def get_full_snapshot() -> dict[str, Any]:
             "high_hz": list(state.high_hz),
         },
         "spectrum_cfg": spectrum.public_config(state.spectrum_config),
+        "ml": ml_status_payload(),
+        "ml_cfg": audio_ml.public_config(state.ml_config),
         "noise_gate": state.noise_gate,
         "audio_device": state.audio_device_name,
         "audio_error": state.audio_error,
@@ -2887,11 +2949,83 @@ def aim_calibrate_reply(msg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def apply_look_params(look: dict[str, Any]) -> None:
+    """Apply look settings only (never trusses or fixtures)."""
+    state.audio_mode = look.get("audio_mode", state.audio_mode)
+    state.beat_sensitivity = finite_float(look.get("beat_sensitivity"), state.beat_sensitivity)
+    state.attack_rate = finite_float(look.get("attack_rate"), state.attack_rate)
+    state.decay = finite_float(look.get("decay"), state.decay)
+    state.beat_decay = finite_float(look.get("beat_decay"), state.beat_decay)
+    state.peak_hold_ms = int(finite_float(look.get("peak_hold_ms"), state.peak_hold_ms))
+    state.decay_curve = str(look.get("decay_curve", state.decay_curve))
+    state.min_brightness = finite_float(look.get("min_brightness"), state.min_brightness)
+    state.max_brightness = finite_float(look.get("max_brightness"), state.max_brightness)
+    state.kick_boost = finite_float(look.get("kick_boost"), state.kick_boost)
+    state.beam_spread = int(finite_float(look.get("beam_spread"), state.beam_spread))
+
+
+def apply_scene(rule: dict[str, Any]) -> bool:
+    """Apply an automatic scene: its inline look, or a saved preset's look."""
+    look = dict(rule.get("look") or {})
+    preset_name = rule.get("preset")
+    if preset_name:
+        preset = state.presets.get(preset_name)
+        if not preset:
+            print(f"[ML] Scene {rule.get('name')!r}: preset {preset_name!r} not found")
+            return False
+        # A preset's look keys first, the rule's own look on top.
+        look = {**audio_ml.normalize_look(preset), **look}
+    if not look:
+        return False
+    apply_look_params(look)
+    state.active_scene = str(rule.get("name"))
+    print(f"[ML] Scene -> {state.active_scene}")
+    return True
+
+
+async def ml_scene_loop() -> None:
+    """Hands config changes to the analyzer and applies automatic scenes."""
+    seen_version = state.ml_config_version
+    while True:
+        await asyncio.sleep(0.5)
+        try:
+            if state.ml_config_version != seen_version:
+                seen_version = state.ml_config_version
+                music.reconfigure(state.ml_config)
+                if not state.ml_config["scenes"]["enabled"]:
+                    state.active_scene = None
+            if not state.audio_enabled:
+                continue
+            rule = music.poll_scene(time.monotonic())
+            if rule is not None and apply_scene(rule):
+                await ui_hub.broadcast(get_full_snapshot())
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - never let scenes stop the server
+            print(f"[ML] Scene loop error ({type(exc).__name__}: {exc})")
+
+
+def apply_ml_settings(msg: dict[str, Any]) -> None:
+    """UI changes to audio.ml; invalid values fall back via normalize_config."""
+    merged = copy.deepcopy(state.ml_config)
+    for key in ("beat_tracker", "beat_source", "classifier"):
+        if isinstance(msg.get(key), str):
+            merged[key] = msg[key]
+    if isinstance(msg.get("scenes_enabled"), bool):
+        merged["scenes"]["enabled"] = msg["scenes_enabled"]
+    state.ml_config = audio_ml.normalize_config(merged)
+    state.config["audio"]["ml"] = copy.deepcopy(state.ml_config)
+    state.ml_config_version += 1
+
+
 def apply_preset(name: str) -> bool:
     preset = state.presets.get(name)
     if not preset:
         return False
     state.active_preset = name
+    state.active_scene = None
+    # A manual look wins over automatic scenes for one hold period.
+    music.hold_scene(time.monotonic())
     state.audio_mode = preset.get("audio_mode", state.audio_mode)
     state.beat_sensitivity = finite_float(preset.get("beat_sensitivity"), state.beat_sensitivity)
     state.attack_rate = finite_float(preset.get("attack_rate"), state.attack_rate)
@@ -2923,7 +3057,10 @@ def start_audio_capture(stop_event: threading.Event) -> threading.Thread | None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     stop_event = threading.Event()
-    start_audio_capture(stop_event)
+    if start_audio_capture(stop_event) is not None:
+        # ML workers only make sense with captured audio; each one loads its
+        # package lazily and reports "unavailable" when it is not installed.
+        music.start()
 
     # The backend is read once at startup; changing it needs a restart.
     direct_output.configure(state.config.get("output"))
@@ -2951,6 +3088,7 @@ async def lifespan(app: FastAPI):
     dmx_task = asyncio.create_task(dmx_loop())
     telemetry_task = asyncio.create_task(telemetry_loop())
     stats_task = asyncio.create_task(phase0_stats_loop())
+    scene_task = asyncio.create_task(ml_scene_loop())
 
     srv = state.config["server"]
     if srv.get("open_browser", True):
@@ -2960,6 +3098,8 @@ async def lifespan(app: FastAPI):
 
     state.nodes.flush()
     stop_event.set()
+    music.stop()
+    scene_task.cancel()
     qlc_task.cancel()
     poll_task.cancel()
     dmx_task.cancel()
@@ -3297,6 +3437,10 @@ async def dashboard_ws(ws: WebSocket):
                 enabled = msg.get("enabled")
                 if isinstance(enabled, bool):
                     ui_hub.set_spectrum(ws, enabled)
+
+            elif mtype == "set_ml":
+                apply_ml_settings(msg)
+                await ui_hub.broadcast(get_full_snapshot())
 
             elif mtype == "set_node_graph":
                 try:

@@ -1,0 +1,31 @@
+# Optional ML music analysis (audio_ml.py). app.py runs without any of these;
+# a missing package only marks that analyzer "Not installed" in the Audio tab.
+#
+#   python -m pip install cython numpy
+#   python -m pip install -r requirements-ml.txt
+#
+# madmom's PyPI release does not build on Python 3.10+ / NumPy 2, so it is
+# installed from GitHub (needs Cython and a C compiler: on Windows, the
+# "Desktop development with C++" workload of Visual Studio Build Tools).
+# If its build fails, retry with `--no-build-isolation` after installing cython.
+
+torch
+librosa
+matplotlib
+
+# madmom: beat/downbeat tracker, also required by BeatNet
+madmom @ git+https://github.com/CPJKU/madmom.git
+
+# BeatNet: causal beat/downbeat tracker. Its pinned numba/pytest pins are not
+# needed here; if pip refuses them, install it with `pip install --no-deps BeatNet`.
+# BeatNet imports pyaudio but this app never uses it (it feeds BeatNet from
+# the loopback capture), so a stand-in is used when pyaudio is missing.
+BeatNet
+
+# PANNs sound tagger (Cnn14). The first start downloads ~330 MB of weights
+# to models/ in the repo root (git-ignored).
+panns-inference
+
+# YAMNet sound tagger, an alternative to PANNs. Uncomment to use it.
+# tensorflow
+# tensorflow-hub
