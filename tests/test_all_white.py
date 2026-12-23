@@ -214,6 +214,28 @@ class AllWhiteTransitionTests(unittest.IsolatedAsyncioTestCase):
         app.state.clear_white_universe(1)
         self.assertEqual(app.state.white_universes, {2})
 
+    async def test_blackout_one_universe_keeps_the_other_desk(self):
+        app.state.fixtures = [
+            fixture(mode="RGB", start_addr=1, universe=1),
+            fixture(mode="RGB", start_addr=1, universe=2),
+        ]
+        app.state.manual_channels.clear()
+        app.state.manual_channels.update({(1, 1): 200, (2, 1): 150})
+        broadcast = app.ui_hub.broadcast
+
+        async def quiet(_payload):
+            pass
+
+        app.ui_hub.broadcast = quiet  # type: ignore[assignment]
+        try:
+            await app.blackout_universe(1)
+        finally:
+            app.ui_hub.broadcast = broadcast  # type: ignore[assignment]
+            app.state.set_audio_enabled(False)
+        # U2's fader is still on the Desk (and still driven); U1's is gone.
+        self.assertEqual(app.state.manual_channels, {(2, 1): 150})
+        app.state.manual_channels.clear()
+
     async def test_blackout_all_clears_everything(self):
         app.state.fixtures = [
             fixture(mode="RGB", start_addr=1, universe=1),

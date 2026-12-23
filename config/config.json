@@ -366,7 +366,7 @@
       "truss_id": "foh_2",
       "x": 0.182,
       "audio_sync": true,
-      "focus": "front"
+      "focus": "podium"
     },
     {
       "id": "foh_2_3",
@@ -652,7 +652,7 @@
       "truss_id": "foh_1",
       "x": 0.732,
       "audio_sync": true,
-      "focus": "front"
+      "focus": "podium"
     },
     {
       "id": "foh_1_15",

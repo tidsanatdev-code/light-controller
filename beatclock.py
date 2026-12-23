@@ -430,3 +430,82 @@ class BeatTracker:
             self._was_locked = True
         elif self.locked and misses >= UNLOCK_MISSES:
             self.locked = False
+
+
+# ---------------------------------------------------------------------------
+# Tap tempo: a hand-set grid that overrides the detected one
+# ---------------------------------------------------------------------------
+
+# Taps further apart than this start a new tap sequence.
+TAP_RESET_SEC = 2.0
+# Tempo range a tap sequence may set (wider than the detector's octave).
+TAP_MIN_BPM = 40.0
+TAP_MAX_BPM = 240.0
+# Taps used for the tempo (the most recent ones).
+TAP_KEEP = 8
+# An interval further than this share from the median is a fumbled tap.
+TAP_OUTLIER = 0.2
+
+
+class TapTempo:
+    """Tempo and phase from taps (a T key or a Tap button), like a console.
+
+    * Two or more taps less than TAP_RESET_SEC apart set the tempo (median of
+      the recent intervals, fumbled taps dropped) and put a beat on the last
+      tap.
+    * A single tap after a pause keeps the tempo and only moves the beat onto
+      that tap (re-sync on the downbeat).
+    * ``set_bpm`` types a tempo in; ``clear`` hands timing back to the
+      detector.
+    """
+
+    def __init__(self) -> None:
+        self.period: float | None = None
+        self.anchor: float | None = None
+        self._taps: list[float] = []
+
+    @property
+    def active(self) -> bool:
+        return self.period is not None and self.anchor is not None
+
+    @property
+    def bpm(self) -> float | None:
+        return None if self.period is None else 60.0 / self.period
+
+    def tap(self, t: float) -> None:
+        if self._taps and t - self._taps[-1] > TAP_RESET_SEC:
+            self._taps = []
+        if self._taps and t <= self._taps[-1]:
+            return
+        self._taps.append(t)
+        self._taps = self._taps[-TAP_KEEP:]
+        if len(self._taps) >= 2:
+            intervals = [b - a for a, b in zip(self._taps, self._taps[1:])]
+            ordered = sorted(intervals)
+            median = ordered[len(ordered) // 2]
+            good = [i for i in intervals if abs(i - median) < TAP_OUTLIER * median]
+            period = sum(good) / len(good) if good else median
+            if 60.0 / TAP_MAX_BPM <= period <= 60.0 / TAP_MIN_BPM:
+                self.period = period
+        if self.period is not None:
+            self.anchor = t
+
+    def set_bpm(self, bpm: float, now: float) -> bool:
+        if not (TAP_MIN_BPM <= bpm <= TAP_MAX_BPM):
+            return False
+        self.period = 60.0 / bpm
+        if self.anchor is None:
+            self.anchor = now
+        return True
+
+    def clear(self) -> None:
+        self.period = None
+        self.anchor = None
+        self._taps = []
+
+    def next_beat(self, now: float) -> float | None:
+        """First grid beat at or after ``now``."""
+        if not self.active:
+            return None
+        k = math.ceil((now - self.anchor) / self.period - 1e-9)
+        return self.anchor + k * self.period

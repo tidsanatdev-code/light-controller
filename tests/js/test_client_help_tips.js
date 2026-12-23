@@ -27,7 +27,7 @@ for (const id of ids) {
 }
 
 // The fields named in the request have help.
-for (const id of ["inpArtnetIp", "inpRefreshHz"]) assert.ok(HELP_TIPS[id], `${id} needs help`);
+for (const id of ["ioRefreshHz", "ioSaveBtn"]) assert.ok(HELP_TIPS[id], `${id} needs help`);
 
 assert.ok(/initTabs\(\);\s*helpTipsInit\(\);/.test(html), "helpTipsInit runs at startup");
 assert.ok(html.includes('.lc-tip {'), "tooltip style present");

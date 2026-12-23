@@ -9,7 +9,11 @@
 const fs = require("fs");
 const path = require("path");
 
-const html = fs.readFileSync(path.join(__dirname, "..", "..", "static", "index.html"), "utf8");
+// Normalise line endings: a Windows checkout (core.autocrlf) has CRLF, and
+// the source checks below compare multi-line snippets written with LF.
+const html = fs
+  .readFileSync(path.join(__dirname, "..", "..", "static", "index.html"), "utf8")
+  .replace(/\r\n/g, "\n");
 
 function extractFunction(name) {
   const start = html.indexOf(`function ${name}(`);

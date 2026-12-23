@@ -66,6 +66,7 @@ DEFAULT_CALIBRATION: dict[str, Any] = {
     "plan_u": None,
     "plan_v": None,
     "height_m": None,
+    "rotation_deg": 0.0,
 }
 
 
@@ -158,9 +159,27 @@ def normalize_calibration(raw: Any) -> dict[str, Any]:
         "plan_u": None if plan_u is None else _clamp(_finite(plan_u, 0.5), PLAN_U_MIN, PLAN_U_MAX),
         "plan_v": None if plan_v is None else _clamp(_finite(plan_v, 0.5), 0.0, PLAN_V_MAX),
         "height_m": _optional_height(source.get("height_m")),
+        # Mount yaw in plan, degrees clockwise from facing the audience: the
+        # direction pan centre points.  Set from fixture["rotation_deg"].
+        "rotation_deg": wrap_deg(_finite(source.get("rotation_deg"), 0.0)),
         # False keeps this head out of Aim (it keeps its engine motion).
         "enabled": _flag(source.get("enabled"), True),
     }
+
+
+def wrap_deg(value: float) -> float:
+    """Wrap an angle to -180..180 degrees."""
+    wrapped = (float(value) + 180.0) % 360.0 - 180.0
+    return 180.0 if wrapped == -180.0 and value > 0 else wrapped
+
+
+def fixture_calibration(fixture: dict[str, Any]) -> dict[str, Any]:
+    """Calibration of one fixture with its stage-editor rotation applied."""
+    raw = fixture.get("aim") if isinstance(fixture.get("aim"), dict) else {}
+    merged = dict(raw)
+    if "rotation_deg" in fixture:
+        merged["rotation_deg"] = fixture.get("rotation_deg")
+    return normalize_calibration(merged)
 
 
 def plan_position(
@@ -342,7 +361,8 @@ def aim_bytes_raw(
 
     dx = tx - hx
     dz = tz - hz
-    pan_deg = math.degrees(math.atan2(dx, dz))
+    # World direction minus the mount yaw = pan relative to pan centre.
+    pan_deg = wrap_deg(math.degrees(math.atan2(dx, dz)) - active_cal["rotation_deg"])
     distance = math.hypot(dx, dz)
     drop = height - _finite(target_z_m, 0.0)
     # Aim points at or above the head: tilt to just above the horizon.
@@ -445,7 +465,7 @@ def solve_scales(
         tz = float(uv[1]) * depth
         dx = tx - hx
         dz = tz - hz
-        pan = math.degrees(math.atan2(dx, dz))
+        pan = wrap_deg(math.degrees(math.atan2(dx, dz)) - active_cal["rotation_deg"])
         tilt = math.degrees(math.atan2(math.hypot(dx, dz), max(height - z, 0.05)))
         return pan, tilt
 
@@ -573,7 +593,7 @@ def forward_floor_point(
 
     t_eff = min(tilt_deg, 88.0)
     range_m = height * math.tan(math.radians(t_eff))
-    pan_rad = math.radians(pan_deg)
+    pan_rad = math.radians(pan_deg + active_cal["rotation_deg"])
     head_u = _clamp(_finite(head_pos[0], 0.5), PLAN_U_MIN, PLAN_U_MAX)
     head_v = _clamp(_finite(head_pos[1], 0.5), 0.0, PLAN_V_MAX)
     x = (head_u - 0.5) * width + math.sin(pan_rad) * range_m
@@ -756,7 +776,7 @@ class AimLayer:
                 continue
             if not fixture.get("audio_sync", True):
                 continue
-            cal = normalize_calibration(fixture.get("aim"))
+            cal = fixture_calibration(fixture)
             if not cal["enabled"]:
                 continue
 

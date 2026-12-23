@@ -5,8 +5,10 @@ import ctypes
 import json
 import math
 import os
+import secrets
 import threading
 import time
+import traceback
 import warnings
 import webbrowser
 from contextlib import asynccontextmanager
@@ -21,11 +23,16 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 import aim
+import channel_copy
+import chasers
 import audio_bands
 import audio_ml
 import beatclock
+import beatwave
 import dmx_output
+import universe_io
 import fixture_profiles
+import looks
 import nodegraph
 import spectrum
 import webstatic
@@ -53,6 +60,10 @@ STATIC_DIR = BASE_DIR / "static"
 CONFIG_DIR = BASE_DIR / "config"
 CONFIG_FILE = CONFIG_DIR / "config.json"
 PRESETS_FILE = CONFIG_DIR / "presets.json"
+# Built-in Looks (looks.py). Created on the first save.
+LOOKS_FILE = CONFIG_DIR / "looks.json"
+# Built-in Chasers (chasers.py). Created on the first save.
+CHASERS_FILE = CONFIG_DIR / "chasers.json"
 NODES_FILE = CONFIG_DIR / "nodes.json"
 # Real fixture personalities (Avolites .R20, as used by the hall's KingKong desk).
 FIXTURES_DIR = CONFIG_DIR / "fixtures"
@@ -161,7 +172,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # "port" is the web UI. With run.py the DMX engine (this file) runs on
     # its own local "engine_port" and web.py serves the UI and relays to it,
     # so either one can restart while the other keeps working.
-    "server": {"host": "127.0.0.1", "port": 8000, "engine_port": 8001, "open_browser": True},
+    # remote_key: other devices on the network (the phone remote) must bring
+    # it; empty means they are refused. host 0.0.0.0 lets them reach the UI.
+    "server": {"host": "127.0.0.1", "port": 8000, "engine_port": 8001, "open_browser": True, "remote_key": ""},
     "qlc": {
         "ws_url": "ws://127.0.0.1:9999/qlcplusWS",
         "reconnect_interval_sec": 2.0,
@@ -210,6 +223,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "beat_decay": 0.84,
         "peak_hold_ms": 90,
         "decay_curve": "exp",
+        # Beat wave: the kick travels across the rig (beatwave.py), off by default.
+        "beat_wave": "off",
+        "beat_wave_ms": beatwave.DEFAULT_MS,
         "white_channel_max": 0,
         "color_floor": {"r": 0.45, "g": 0.35, "b": 0.45},
         "moving_head": {"pan_range": 75, "tilt_range": 52, "sweep_speed": 1.2},
@@ -383,18 +399,109 @@ def normalize_fixtures(raw_fixtures: list[Any], trusses: list[dict[str, Any]] | 
         focus = str(item.get("focus") or "").lower()
         if focus in FIXTURE_FOCUS_TARGETS:
             fixture["focus"] = focus
+        # Stage editor: plan yaw, where the beam lands, and the edit lock.
+        rotation = item.get("rotation_deg")
+        if isinstance(rotation, (int, float)) and not isinstance(rotation, bool) and math.isfinite(rotation):
+            fixture["rotation_deg"] = round(aim.wrap_deg(float(rotation)), 2)
+        land = normalize_land(item.get("land"))
+        if land is not None:
+            fixture["land"] = land
+        if item.get("locked") is True:
+            fixture["locked"] = True
         normalized.append(fixture)
     return normalized
 
 
+def normalize_land(raw: Any) -> dict[str, float] | None:
+    """Plan point (Aim u/v) where a light's beam lands, or None."""
+    if not isinstance(raw, dict):
+        return None
+    u = raw.get("u")
+    v = raw.get("v")
+    if not all(isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n) for n in (u, v)):
+        return None
+    return {
+        "u": round(max(aim.PLAN_U_MIN, min(aim.PLAN_U_MAX, float(u))), 4),
+        "v": round(max(0.0, min(aim.PLAN_V_MAX, float(v))), 4),
+    }
+
+
+def mover_home_bytes(fx: dict[str, Any]) -> tuple[float, float] | None:
+    """Pan/tilt bytes that put a moving head's beam on its ``land`` point.
+
+    The engine sweeps around this home instead of the fixed 128/140 centre,
+    so a head set in the stage editor plays its moves where it was focused.
+    """
+    land = fx.get("land")
+    if not isinstance(land, dict):
+        return None
+    try:
+        cfg = state.aim_config
+        head = aim.plan_position(fx, state.trusses, cfg)
+        height = aim.head_height_m(fx, state.trusses, cfg)
+        u, v = float(land["u"]), float(land["v"])
+        return aim.aim_bytes(
+            head, (u, v), aim.fixture_calibration(fx), cfg, height,
+            aim.floor_z_m(cfg, u, v),
+        )
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def write_json_atomic(path: Path, data: Any) -> None:
+    """Write JSON so a crash or power cut never leaves a half-written file.
+
+    The text goes to a temporary file first, is flushed to disk, then
+    replaces the target in one step (the old file stays whole until then).
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    text = json.dumps(data, indent=2)
+    with open(temporary, "w", encoding="utf-8") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+def set_aside_unreadable(path: Path, exc: Exception) -> str:
+    """Rename a file that failed to parse so the next save cannot overwrite it.
+
+    Returns a message for the UI and the log. The user's rig stays in
+    `<name>.unreadable-<time>` and can be repaired and loaded again.
+    """
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    keep = path.with_name(f"{path.name}.unreadable-{stamp}")
+    try:
+        os.replace(path, keep)
+        message = (
+            f"{path.name} could not be read ({exc}). It was kept as {keep.name}; "
+            "the app started with defaults."
+        )
+    except OSError as move_exc:
+        message = f"{path.name} could not be read ({exc}) or set aside ({move_exc})."
+    print(f"[Config] {message}")
+    return message
+
+
+# Set when config.json was unreadable at startup; shown in the UI.
+STARTUP_CONFIG_ERROR: str | None = None
+
+
 def ensure_config_file() -> dict[str, Any]:
+    global STARTUP_CONFIG_ERROR
     if not CONFIG_FILE.exists():
-        CONFIG_FILE.write_text(json.dumps(DEFAULT_CONFIG, indent=2), encoding="utf-8")
+        write_json_atomic(CONFIG_FILE, DEFAULT_CONFIG)
         return copy.deepcopy(DEFAULT_CONFIG)
     try:
         raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("root value must be an object { ... }")
         return deep_merge(DEFAULT_CONFIG, raw)
-    except Exception:
+    except Exception as exc:
+        # Starting with defaults is fine, but the next save would replace the
+        # user's whole rig with them: keep the broken file instead.
+        STARTUP_CONFIG_ERROR = set_aside_unreadable(CONFIG_FILE, exc)
         return copy.deepcopy(DEFAULT_CONFIG)
 
 
@@ -409,6 +516,8 @@ def load_presets_from_disk(
                 return data
         except Exception as exc:
             print(f"[Presets] Failed to read {PRESETS_FILE}: {exc}")
+            # The defaults below are written to disk; keep the user's layouts.
+            set_aside_unreadable(PRESETS_FILE, exc)
 
     default_presets = {
         "2-Row Stage (Default)": {
@@ -447,8 +556,31 @@ def load_presets_from_disk(
             ],
         },
     }
-    PRESETS_FILE.write_text(json.dumps(default_presets, indent=2), encoding="utf-8")
+    write_json_atomic(PRESETS_FILE, default_presets)
     return default_presets
+
+
+def load_looks_from_disk() -> list[dict[str, Any]]:
+    if not LOOKS_FILE.exists():
+        return []
+    try:
+        return looks.normalize_looks(json.loads(LOOKS_FILE.read_text(encoding="utf-8")))
+    except Exception as exc:
+        print(f"[Looks] Failed to read {LOOKS_FILE}: {exc}")
+        # The next save would replace them: keep the file instead.
+        set_aside_unreadable(LOOKS_FILE, exc)
+        return []
+
+
+def load_chasers_from_disk() -> list[dict[str, Any]]:
+    if not CHASERS_FILE.exists():
+        return []
+    try:
+        return chasers.normalize_chasers(json.loads(CHASERS_FILE.read_text(encoding="utf-8")))
+    except Exception as exc:
+        print(f"[Chasers] Failed to read {CHASERS_FILE}: {exc}")
+        set_aside_unreadable(CHASERS_FILE, exc)
+        return []
 
 
 def kick_onset_ratio(sensitivity: float) -> float:
@@ -468,7 +600,9 @@ BEAT_PEAK_WINDOW_SEC = 0.05
 LIGHT_DELAY_MIN_MS = -100.0
 
 
-def clock_beat_value(clock: tuple | None, t: float, offset: float) -> float | None:
+def clock_beat_value(
+    clock: tuple | None, t: float, offset: float, hold: float = 0.0
+) -> float | None:
     """Kick envelope at time ``t`` from the locked beat clock, or None.
 
     ``clock`` is (next_beat, period, strength, tau, curve, until) published
@@ -486,8 +620,25 @@ def clock_beat_value(clock: tuple | None, t: float, offset: float) -> float | No
     grid = next_beat + k * period
     if until is not None and grid > until + 1e-6:
         grid = until
-    age = max(0.0, x - grid)
+    # ``hold`` keeps the peak that long, so a beat landing between two frames
+    # (a delayed beat-wave light) still shows at full strength in one frame.
+    age = max(0.0, x - grid - hold)
     return shape_envelope_curve(strength * math.exp(-age / max(1e-3, tau)), curve)
+
+
+def active_beat_clock() -> tuple | None:
+    """Tap tempo when set (a hand-set grid always flashes), else the detected clock."""
+    tap = state.tap
+    if tap.active:
+        return (
+            tap.anchor,
+            tap.period,
+            0.95,
+            kick_release_tau(state.beat_decay),
+            state.decay_curve,
+            None,
+        )
+    return state.beat_clock
 
 
 def clock_next_show_time(clock: tuple | None, t: float, offset: float) -> float | None:
@@ -1118,7 +1269,7 @@ class RigState:
         self.config_mtime: float = CONFIG_FILE.stat().st_mtime if CONFIG_FILE.exists() else 0.0
         self.config_version: int = 1
         self.config_source: str = "config.json"
-        self.config_error: str | None = None
+        self.config_error: str | None = STARTUP_CONFIG_ERROR
 
         self.qlc_connected: bool = False
         self.audio_device_name: str = "Initializing..."
@@ -1135,6 +1286,9 @@ class RigState:
         # Channels and manual overrides must exist before fixtures are applied:
         # replace_fixtures() drops overrides for channels a removed fixture used.
         self.channels: dict[int, int] = {}
+        # This frame's show values before the Grand Master, Flash and All
+        # White scale them: what a Look or chaser step should capture.
+        self.show_channels: dict[int, int] = {}
         # Fader/tester overrides keyed by (universe, channel); the audio frame
         # is generated first and these values are layered on top each tick.
         self.manual_channels: dict[tuple[int, int], int] = {}
@@ -1143,10 +1297,21 @@ class RigState:
         # never saved to config or presets, a server restart means off.
         self.white_universes: set[int] = set()
 
+        # Grand Master, 0.0-1.0: scales every fixture's intensity (its dimmer,
+        # or R/G/B/W when it has no dimmer) on the way out. Runtime-only like
+        # All White: a restart is back at full.
+        self.master: float = 1.0
+
         # Channels the app must never drive (Settings > Protected channels).
         # Bumped on every change so QlcBridge can rebuild its lookup map.
         self.protected_channels: list[dict[str, Any]] = []
         self.protected_channels_version: int = 0
+
+        # Channel Copy (Desk): {"from": 8, "to": 7} sends channel 8's final
+        # value to channel 7 too. copy_sources is the {target: source} map
+        # the DMX loop uses.
+        self.channel_copies: list[dict[str, int]] = []
+        self.copy_sources: dict[int, int] = {}
 
         # Spectrum subscription and the latest immutable bins. The audio
         # thread replaces the tuple in one assignment; nothing mutates it.
@@ -1165,6 +1330,19 @@ class RigState:
         self.aim_layer = aim.AimLayer()
 
         self.presets: dict[str, dict[str, Any]] = load_presets_from_disk(self.trusses, self.fixtures)
+        self.looks: list[dict[str, Any]] = load_looks_from_disk()
+        self.look_player = looks.LookPlayer()
+        self.chasers: list[dict[str, Any]] = load_chasers_from_disk()
+        self.chaser_player = chasers.ChaserPlayer()
+        # Beat wave: recent kick/bass envelope, read back per light, and each
+        # light's delay in seconds (rebuilt when the rig or setting changes).
+        self.wave_history = beatwave.History()
+        self.wave_delays: dict[str, float] = {}
+        self.wave_key: Any = None
+        self.frame_now: float = 0.0
+        # Test wave button: one hand-fired wave, and the channels it lit.
+        self.test_wave = beatwave.TestWave()
+        self.test_wave_lit: set[int] = set()
         self.active_preset: str = next(iter(self.presets.keys()))
 
         self.nodes = nodegraph.NodeRuntime(
@@ -1180,6 +1358,14 @@ class RigState:
         # Locked beat clock for the engine: (next_beat, period, strength,
         # tau, curve), or None while it is not locked. Replaced atomically.
         self.beat_clock: tuple | None = None
+        # Tap tempo (T key / Tap button): while set it replaces the detected
+        # clock for kick flashes.
+        self.tap = beatclock.TapTempo()
+        # Flash buttons held right now: target (a bar id, or "*" for every
+        # light) -> monotonic time the hold expires unless the page renews it.
+        self.flash: dict[str, float] = {}
+        # Channels the flash lit on the last frame (released ones go to 0).
+        self.flash_lit: set[int] = set()
         self.beat_bpm: float | None = None
         # "locked" (flashes on the grid), "hold" (breakdown, grid kept) or "".
         self.beat_lock: str = ""
@@ -1224,6 +1410,18 @@ class RigState:
             self.protected_channels
         )
         self.protected_channels_version += 1
+
+    def set_channel_copies(self, copies: list[dict[str, int]]) -> dict[int, int]:
+        """Replace the copy list (callers pass normalized entries).
+
+        Returns the previous {target: source} map so the caller can release
+        targets that stopped copying.
+        """
+        old = self.copy_sources
+        self.channel_copies = [dict(c) for c in copies]
+        self.copy_sources = channel_copy.source_map(self.channel_copies)
+        self.config["channel_copies"] = copy.deepcopy(self.channel_copies)
+        return old
 
     def replace_fixtures(self, fixtures: list[dict[str, Any]]) -> None:
         """Swap the fixture list and drop state for channels it no longer uses.
@@ -1324,6 +1522,7 @@ class RigState:
         cfg["output"] = output_cfg
         output_cfg["protected_channels"] = copy.deepcopy(self.protected_channels)
         self.protected_channels_version += 1
+        self.set_channel_copies(channel_copy.normalize(cfg.get("channel_copies")))
 
         self.sample_rate: int = int(finite_float(audio.get("sample_rate", 48000), 48000))
         self.block_size: int = int(finite_float(audio.get("block_size", 1024), 1024))
@@ -1363,6 +1562,8 @@ class RigState:
         self.beat_decay: float = finite_float(lighting.get("beat_decay", 0.84), 0.84)
         self.peak_hold_ms: int = int(finite_float(lighting.get("peak_hold_ms", 90), 90))
         self.decay_curve: str = str(lighting.get("decay_curve", "exp"))
+        self.beat_wave: str = beatwave.clean_mode(lighting.get("beat_wave", "off"))
+        self.beat_wave_ms: int = beatwave.clamp_ms(lighting.get("beat_wave_ms", beatwave.DEFAULT_MS))
 
         self.white_channel_max: int = int(finite_float(lighting.get("white_channel_max", 0), 0))
         self.beam_spread: int = int(finite_float(lighting.get("beam_spread", 68), 68))
@@ -1418,7 +1619,7 @@ class RigState:
             self.apply_config_dict(merged, initial=False)
 
             if persist_to_disk:
-                CONFIG_FILE.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
+                write_json_atomic(CONFIG_FILE, self.config)
                 self.config_mtime = CONFIG_FILE.stat().st_mtime
 
             print(f"[Config] Applied uploaded file '{filename}' (v{self.config_version})")
@@ -1446,6 +1647,8 @@ class RigState:
         self.config["lighting"]["beat_decay"] = round(self.beat_decay, 3)
         self.config["lighting"]["peak_hold_ms"] = int(self.peak_hold_ms)
         self.config["lighting"]["decay_curve"] = self.decay_curve
+        self.config["lighting"]["beat_wave"] = self.beat_wave
+        self.config["lighting"]["beat_wave_ms"] = int(self.beat_wave_ms)
         self.config["lighting"]["beam_spread"] = int(self.beam_spread)
         self.config["trusses"] = copy.deepcopy(self.trusses)
         self.config["fixtures"] = copy.deepcopy(self.fixtures)
@@ -1454,11 +1657,14 @@ class RigState:
         self.config.setdefault("output", {})["protected_channels"] = copy.deepcopy(
             self.protected_channels
         )
+        self.config["channel_copies"] = copy.deepcopy(self.channel_copies)
         if not write_to_disk:
             return
-        CONFIG_FILE.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
+        write_json_atomic(CONFIG_FILE, self.config)
         self.config_mtime = CONFIG_FILE.stat().st_mtime
-        self.config_error = None
+        # The startup notice (old file set aside) stays until the next start.
+        if self.config_error != STARTUP_CONFIG_ERROR:
+            self.config_error = None
 
 
 state = RigState()
@@ -1689,6 +1895,9 @@ class QlcBridge:
             # Direct Art-Net/sACN output takes every value exactly; the
             # dead-band below only thins QLC+ WebSocket traffic.
             direct_output.set_channel(clamped_ch, clamped_val)
+            if direct_output.uses_qlc and not direct_output.qlc_carries(clamped_ch):
+                # Input/Output tab: this universe's output is not QLC+.
+                continue
             observed = self._observed_at.get(clamped_ch)
             if observed is None or observed[0] != clamped_val:
                 observed = (clamped_val, now)
@@ -2174,7 +2383,8 @@ class QlcBridge:
 
 
 qlc = QlcBridge()
-direct_output = dmx_output.DirectDmxOutput()
+# Per-universe outputs/inputs from the Input/Output tab (output.universes).
+direct_output = universe_io.UniverseRouter()
 
 
 def get_merged_channels(now: float | None = None) -> dict[int, int]:
@@ -2357,7 +2567,7 @@ def audio_capture_thread(stop_event: threading.Event) -> None:
 
     while not stop_event.is_set():
         try:
-            speaker = sc.default_speaker()
+            speaker = pick_capture_speaker()
             loopback = sc.get_microphone(id=str(speaker.name), include_loopback=True)
             state.audio_device_name = str(speaker.name)
             if state.audio_available:
@@ -2746,6 +2956,41 @@ def poll_channel_count(universe: int, fixtures: list[dict[str, Any]]) -> int:
     return fixture_channel_count(universe, fixtures, 64)
 
 
+def refresh_wave_delays() -> None:
+    """Each audio light's beat-wave delay (s); cheap when nothing changed."""
+    fixtures = [fx for fx in state.fixtures if fx.get("audio_sync", True)]
+    key = (
+        state.beat_wave,
+        state.beat_wave_ms,
+        tuple((fx.get("id"), fx.get("x"), fx.get("truss_id")) for fx in fixtures),
+        tuple((t.get("id"), t.get("depth_m"), t.get("y")) for t in state.trusses),
+    )
+    if key == state.wave_key:
+        return
+    state.wave_key = key
+    span = state.beat_wave_ms / 1000.0
+    state.wave_delays = {
+        fid: p * span
+        for fid, p in beatwave.positions(fixtures, state.trusses, state.beat_wave).items()
+    }
+
+
+def wave_beat_bass(fx: dict[str, Any]) -> tuple[float, float]:
+    """Kick and bass for one light: now, or later along the beat wave."""
+    delay = state.wave_delays.get(str(fx.get("id")), 0.0) if state.beat_wave != "off" else 0.0
+    if delay <= 0.0:
+        return state.beat, state.bass
+    t = state.frame_now - delay
+    beat, bass = state.wave_history.sample(t, (state.beat, state.bass))
+    clock = active_beat_clock()
+    if clock is not None:
+        # Locked beats: read the grid exactly, peak held one frame.
+        value = clock_beat_value(clock, t, beat_clock_offset(), hold=DMX_FRAME_SEC)
+        if value is not None:
+            beat = value
+    return beat, bass
+
+
 def current_look_values(
     fx: dict[str, Any],
     index: int,
@@ -2757,25 +3002,26 @@ def current_look_values(
     exact bytes the old code produced, divided by 255.
     """
     mode = fx.get("mode", "DRGBW")
+    beat, bass = wave_beat_bass(fx)
 
     low = max(0.0, min(0.90, state.min_brightness))
     high = max(low + 0.05, min(1.0, state.max_brightness))
     span = high - low
 
     if state.audio_mode == "bass_pulse":
-        lift = min(1.0, state.beat * state.kick_boost * 1.6 + state.bass * 0.25)
+        lift = min(1.0, beat * state.kick_boost * 1.6 + bass * 0.25)
     else:
-        lift = min(1.0, state.bass * 0.45 + state.beat * state.kick_boost)
+        lift = min(1.0, bass * 0.45 + beat * state.kick_boost)
 
     brightness = (low + lift * span) * state.presence
     dim = int(max(0, min(255, round(brightness * 255))))
 
     spatial_shift = 0.88 + 0.12 * ((index % 2) * 2 - 1)
-    r_mix = state.color_floor_r + (1.0 - state.color_floor_r) * (state.bass * (1.0 if index % 2 == 0 else 0.85))
+    r_mix = state.color_floor_r + (1.0 - state.color_floor_r) * (bass * (1.0 if index % 2 == 0 else 0.85))
     g_mix = state.color_floor_g + (1.0 - state.color_floor_g) * (state.mid * spatial_shift)
     b_mix = state.color_floor_b + (1.0 - state.color_floor_b) * (state.high * (0.85 if index % 2 == 0 else 1.0))
 
-    w = int(max(0, min(state.white_channel_max, round(state.beat * state.white_channel_max))))
+    w = int(max(0, min(state.white_channel_max, round(beat * state.white_channel_max))))
 
     pan_byte = 128
     tilt_byte = 128
@@ -2788,16 +3034,29 @@ def current_look_values(
             energy = mh_raw_energy()
         bass = state.bass if state.mh_bass is None else state.mh_bass
         direction = 1 if index % 2 == 0 else -1
-        pan = int(128 + direction * state.mh_pan_range * energy * math.sin(phase + index * 1.1))
-        tilt = int(140 + state.mh_tilt_range * math.cos(phase * 0.7 + index * 0.85) - bass * 20)
-        pan_byte = max(0, min(255, pan))
-        tilt_byte = max(0, min(255, tilt))
-        if "pan_fine" in profile.roles or "tilt_fine" in profile.roles:
-            # 16-bit heads: keep the fraction so the fine channel moves too.
-            pan_f = 128 + direction * state.mh_pan_range * energy * math.sin(phase + index * 1.1)
-            tilt_f = 140 + state.mh_tilt_range * math.cos(phase * 0.7 + index * 0.85) - bass * 20
+        home = mover_home_bytes(fx)
+        if home is not None:
+            # Sweep around the stage editor's landing point instead of the
+            # fixed 128/140 centre (heads with no landing keep the old moves).
+            home_pan, home_tilt = home
+            pan_f = home_pan + 0.35 * direction * state.mh_pan_range * energy * math.sin(phase + index * 1.1)
+            tilt_f = home_tilt + 0.35 * state.mh_tilt_range * math.cos(phase * 0.7 + index * 0.85) - bass * 8
             pan_byte = max(0.0, min(255.0, pan_f))
             tilt_byte = max(0.0, min(255.0, tilt_f))
+            if not ("pan_fine" in profile.roles or "tilt_fine" in profile.roles):
+                pan_byte = int(round(pan_byte))
+                tilt_byte = int(round(tilt_byte))
+        else:
+            pan = int(128 + direction * state.mh_pan_range * energy * math.sin(phase + index * 1.1))
+            tilt = int(140 + state.mh_tilt_range * math.cos(phase * 0.7 + index * 0.85) - bass * 20)
+            pan_byte = max(0, min(255, pan))
+            tilt_byte = max(0, min(255, tilt))
+            if "pan_fine" in profile.roles or "tilt_fine" in profile.roles:
+                # 16-bit heads: keep the fraction so the fine channel moves too.
+                pan_f = 128 + direction * state.mh_pan_range * energy * math.sin(phase + index * 1.1)
+                tilt_f = 140 + state.mh_tilt_range * math.cos(phase * 0.7 + index * 0.85) - bass * 20
+                pan_byte = max(0.0, min(255.0, pan_f))
+                tilt_byte = max(0.0, min(255.0, tilt_f))
 
     return (
         dim / 255.0,
@@ -2873,6 +3132,48 @@ def all_white_channels_for_fixture(fixture: dict[str, Any]) -> tuple[int, ...]:
     if mode == "MOVING":
         return (base + 2, base + 3, base + 4, base + 5, base + 6)
     return (base, base + 1, base + 2, base + 3, base + 4)
+
+
+def master_channels_for_fixture(fixture: dict[str, Any]) -> tuple[int, ...]:
+    """Intensity channels the Grand Master scales for one fixture.
+
+    The dimmer when the fixture has one (scaling R/G/B too would square the
+    fade), else its colour channels. Never pan/tilt, gobo, shutter or holds.
+    """
+    base = (int(fixture.get("universe", 1)) - 1) * 512 + int(fixture.get("start_addr", 1))
+    roles = fixture_profiles.get(fixture.get("mode")).roles
+    if "dimmer" in roles:
+        return (base + roles["dimmer"],)
+    return tuple(base + roles[role] for role in ("r", "g", "b", "w") if role in roles)
+
+
+_master_cache: tuple[Any, frozenset[int]] = (None, frozenset())
+
+
+def apply_master(
+    updates: list[tuple[int, int]],
+    fixtures: list[dict[str, Any]],
+    level: float,
+) -> list[tuple[int, int]]:
+    """Scale intensity channels in a DMX frame by the Grand Master level."""
+    if level >= 1.0 or not updates:
+        return updates
+    global _master_cache
+    # Keyed on the patch itself: fixtures can be edited in place.
+    key = tuple(
+        (fx.get("universe", 1), fx.get("start_addr", 1), fx.get("mode")) for fx in fixtures
+    )
+    if _master_cache[0] != key:
+        chans: set[int] = set()
+        for fixture in fixtures:
+            chans.update(master_channels_for_fixture(fixture))
+        _master_cache = (key, frozenset(chans))
+    chans = _master_cache[1]
+    level = max(0.0, level)
+    return [
+        (ch, int(round(value * level)) if ch in chans else value)
+        for ch, value in updates
+    ]
 
 
 def all_white_frame(
@@ -2962,6 +3263,103 @@ def apply_all_white(
         for channel, value in fixture_hold_channels(fixture):
             values.setdefault(channel, value)
     return list(values.items())
+
+
+# A held Flash button is renewed by the page about every 0.4 s; if the page
+# goes away mid-hold (closed tab, dropped Wi-Fi) the flash ends by itself.
+FLASH_HOLD_SEC = 1.2
+
+
+def active_flash_targets(flash: dict[str, float], now: float) -> set[str]:
+    """Flash targets still held; expired holds are dropped from ``flash``."""
+    for target in [t for t, until in flash.items() if until < now]:
+        del flash[target]
+    return set(flash)
+
+
+def apply_flash(
+    updates: list[tuple[int, int]],
+    fixtures: list[dict[str, Any]],
+    targets: set[str],
+) -> list[tuple[int, int]]:
+    """Full white on the lights of the held Flash buttons (like All White)."""
+    if not targets:
+        return updates
+    every = "*" in targets
+    values = dict(updates)
+    for fixture in fixtures:
+        if not every and str(fixture.get("truss_id")) not in targets:
+            continue
+        for channel in all_white_channels_for_fixture(fixture):
+            values[channel] = ALL_WHITE_LEVEL
+        for channel, value in fixture_hold_channels(fixture):
+            values.setdefault(channel, value)
+    return list(values.items())
+
+
+def flash_channels(fixtures: list[dict[str, Any]], targets: set[str]) -> set[int]:
+    every = "*" in targets
+    return {
+        channel
+        for fixture in fixtures
+        if targets and (every or str(fixture.get("truss_id")) in targets)
+        for channel in all_white_channels_for_fixture(fixture)
+    }
+
+
+def flash_frame(updates: list[tuple[int, int]], now: float) -> list[tuple[int, int]]:
+    """Apply held flashes; a channel whose flash just ended and that nothing
+    else drives goes back to 0 instead of staying at full."""
+    targets = active_flash_targets(state.flash, now)
+    lit = flash_channels(state.fixtures, targets)
+    updates = apply_flash(updates, state.fixtures, targets)
+    released = state.flash_lit - lit
+    state.flash_lit = lit
+    if released:
+        driven = {channel for channel, _value in updates}
+        updates.extend((channel, 0) for channel in sorted(released - driven))
+    return updates
+
+
+def start_test_wave(mode: str, ms: int, now: float) -> int:
+    """Fire one wave over every light; returns how many lights it reaches."""
+    span = beatwave.clamp_ms(ms) / 1000.0
+    places = beatwave.positions(state.fixtures, state.trusses, mode)
+    if not places:  # "off": still show a hit, every light at once
+        places = {str(fx.get("id")): 0.0 for fx in state.fixtures}
+    state.test_wave.start(now, {fid: p * span for fid, p in places.items()})
+    return len(places)
+
+
+def test_wave_frame(updates: list[tuple[int, int]], now: float) -> list[tuple[int, int]]:
+    """Lay the running test wave over the frame (white flash per light).
+    Channels it lit that nothing else drives go back to 0 afterwards."""
+    wave = state.test_wave
+    values: dict[int, int] = {}
+    if wave.active and not wave.finished(now):
+        for fx in state.fixtures:
+            level = wave.level(now, str(fx.get("id")))
+            if level is None:
+                continue
+            byte = int(round(255 * level))
+            for ch in all_white_channels_for_fixture(fx):
+                values[ch] = byte
+            for ch, value in fixture_hold_channels(fx):
+                values.setdefault(ch, value)
+    released = state.test_wave_lit - set(values)
+    state.test_wave_lit = set(values)
+    if values:
+        positions = {ch: i for i, (ch, _v) in enumerate(updates)}
+        for ch, value in values.items():
+            i = positions.get(ch)
+            if i is None:
+                updates.append((ch, value))
+            else:
+                updates[i] = (ch, max(updates[i][1], value))
+    if released:
+        driven = {ch for ch, _v in updates}
+        updates.extend((ch, 0) for ch in sorted(released - driven))
+    return updates
 
 
 def apply_manual_channels(
@@ -3086,6 +3484,99 @@ def beat_clock_offset() -> float:
     return state.light_delay_ms / 1000.0 - BEAT_DETECT_LEAD_SEC
 
 
+def show_output() -> dict[int, int]:
+    """What the rig shows, before the Grand Master, Flash and All White.
+
+    ``state.channels`` holds what was sent, so a Look saved with the master
+    at 50 % (or during a flash) would store dimmed (or white) values and be
+    dimmed again on recall. Channels this app drove in the last frame come
+    from the show frame instead.
+    """
+    out = dict(state.channels)
+    out.update(state.show_channels)
+    return out
+
+
+def manual_globals() -> dict[int, int]:
+    return {
+        (universe - 1) * 512 + channel: value
+        for (universe, channel), value in state.manual_channels.items()
+    }
+
+
+def step_look_fade(now: float) -> list[tuple[int, int]]:
+    """Advance a Look fade; returns zeroes for released channels nothing drives."""
+    values, release = state.look_player.step(now)
+    for channel, value in values.items():
+        state.set_manual_channel(channel, value)
+    if release:
+        return state.release_manual_channels(sorted(release))
+    return []
+
+
+def chaser_frame(updates: list[tuple[int, int]], now: float) -> list[tuple[int, int]]:
+    """Lay the running chaser over the show frame (the desk still wins after).
+
+    Channels the chaser drove last frame but not now (it stopped) and that
+    nothing else drives go back to 0 instead of keeping the last step.
+    """
+    player = state.chaser_player
+    values = player.frame(
+        now, active_beat_clock(), beat_clock_offset(), tapped=state.tap.active
+    ) if player.chaser else {}
+    lit = set(values)
+    released = player.lit - lit
+    player.lit = lit
+    if values:
+        positions = {ch: i for i, (ch, _v) in enumerate(updates)}
+        for ch, value in values.items():
+            i = positions.get(ch)
+            if i is None:
+                updates.append((ch, value))
+            else:
+                updates[i] = (ch, value)
+    if released:
+        driven = {ch for ch, _v in updates}
+        updates.extend((ch, 0) for ch in sorted(released - driven))
+    return updates
+
+
+def save_chasers() -> None:
+    write_json_atomic(CHASERS_FILE, chasers.to_json(state.chasers))
+
+
+def save_looks() -> None:
+    write_json_atomic(LOOKS_FILE, looks.to_json(state.looks))
+
+
+def looks_payload() -> list[dict[str, Any]]:
+    return [
+        {"name": look["name"], "fade_ms": look["fade_ms"], "count": len(look["channels"])}
+        for look in state.looks
+    ]
+
+
+# Errors caught inside the realtime loops, by loop name (shown in telemetry).
+LOOP_ERRORS: dict[str, dict[str, Any]] = {}
+LOOP_ERROR_LOG_EVERY_SEC = 5.0
+
+
+def note_loop_error(loop: str, exc: BaseException) -> None:
+    """Count an error caught in a realtime loop; log it at most every 5 s."""
+    now = time.monotonic()
+    entry = LOOP_ERRORS.setdefault(loop, {"count": 0, "last": "", "logged_at": -1e9})
+    entry["count"] += 1
+    entry["last"] = f"{type(exc).__name__}: {exc}"[:300]
+    if now - entry["logged_at"] >= LOOP_ERROR_LOG_EVERY_SEC:
+        entry["logged_at"] = now
+        print(f"[{loop}] Frame error #{entry['count']} (loop keeps running): {entry['last']}")
+        traceback.print_exception(type(exc), exc, exc.__traceback__, limit=6)
+
+
+def loop_errors_payload() -> dict[str, Any]:
+    return {name: {"count": e["count"], "last": e["last"]} for name, e in LOOP_ERRORS.items()}
+
+
 async def dmx_loop() -> None:
     """Streams DMX frames (~45 Hz) against an absolute deadline."""
     start_time = time.monotonic()
@@ -3095,73 +3586,104 @@ async def dmx_loop() -> None:
 
     while True:
         next_frame += DMX_FRAME_SEC
-        qlc.note_audio_state()
-        now = time.monotonic()
-        # Locked beat clock: the Kick value comes from the grid at this exact
-        # frame time (the audio thread only updates it every hop).
-        clock_value = clock_beat_value(state.beat_clock, now, beat_clock_offset())
-        if clock_value is not None:
-            state.beat = clock_value
-        aim_dt = max(0.0, min(0.25, now - last_aim_at))
-        last_aim_at = now
-        # Integrate the sweep: phase = elapsed * speed jumped the heads to a
-        # new spot whenever the speed slider moved.
-        phase += aim_dt * state.mh_sweep_speed
-        update_motion_envelopes(aim_dt)
+        try:
+            qlc.note_audio_state()
+            now = time.monotonic()
+            # Locked beat clock: the Kick value comes from the grid at this exact
+            # frame time (the audio thread only updates it every hop).
+            clock_value = clock_beat_value(active_beat_clock(), now, beat_clock_offset())
+            if clock_value is not None:
+                state.beat = clock_value
+            state.frame_now = now
+            if state.beat_wave != "off":
+                state.wave_history.push(now, state.beat, state.bass)
+                refresh_wave_delays()
+            aim_dt = max(0.0, min(0.25, now - last_aim_at))
+            last_aim_at = now
+            # Integrate the sweep: phase = elapsed * speed jumped the heads to a
+            # new spot whenever the speed slider moved.
+            phase += aim_dt * state.mh_sweep_speed
+            update_motion_envelopes(aim_dt)
 
-        # One frame at a time: building, merging and sending under the frame
-        # lock means a blackout cannot be overtaken by an in-flight frame.
-        async with qlc.frame_lock:
-            # Engine first, then Aim pan/tilt, then manual overrides. Blackout
-            # turns audio off and clears the Aim layer; it always wins.
-            updates = build_engine_updates(now, phase)
-            updates = state.aim_layer.apply(
-                updates,
-                state.aim,
-                state.fixtures,
-                state.trusses,
-                state.aim_config,
-                aim_dt,
-                blackout=state.audio_paused_by_blackout,
-            )
-            apply_manual_channels(updates, state.manual_channels)
-            held = qlc.held_channels()
-            if held:
-                updates = drop_held_channels(updates, held)
-            # All White runs last: it beats engine, Aim, manual and holds.
-            updates = apply_all_white(
-                updates, state.fixtures, state.white_universes
-            )
-            # Protected holds ride every frame so they survive reconnects and
-            # are enforced even when no writer touches the channel. The final
-            # authority is still the choke point inside set_channels.
-            updates = apply_protected_holds(updates, qlc.protected_map())
-            if VERBOSE >= 1:
-                log_aim_head_status(
-                    state.fixtures,
-                    state.manual_channels,
-                    held,
-                    state.audio_paused_by_blackout,
-                )
-            if updates:
-                if VERBOSE >= 1:
-                    phase0_stats.note_dmx_frame(time.monotonic())
-                # Every pan/tilt (Aim or engine sweep) skips the QLC+ dead-band:
-                # dropping 1-2 byte steps made slow sweeps move in 3-byte
-                # (~6 degree) jumps.
-                await qlc.set_channels(
+            # One frame at a time: building, merging and sending under the frame
+            # lock means a blackout cannot be overtaken by an in-flight frame.
+            async with qlc.frame_lock:
+                # Engine first, then Aim pan/tilt, then manual overrides. Blackout
+                # turns audio off and clears the Aim layer; it always wins.
+                updates = build_engine_updates(now, phase)
+                updates = state.aim_layer.apply(
                     updates,
-                    aim_channels=state.aim_layer.last_channels
-                    | moving_head_motion_channels(state.fixtures),
+                    state.aim,
+                    state.fixtures,
+                    state.trusses,
+                    state.aim_config,
+                    aim_dt,
+                    blackout=state.audio_paused_by_blackout,
                 )
-                # Direct outputs send this frame now instead of waiting for
-                # their own refresh tick (one sampling delay less).
-                if direct_output.active:
-                    direct_output.flush()
+                # A running chaser is laid over the show; Looks and the desk
+                # below still win its channels.
+                updates = chaser_frame(updates, now)
+                # A recalled Look fades the desk layer, so it runs just before
+                # the desk overrides are laid over the frame.
+                updates.extend(step_look_fade(now))
+                apply_manual_channels(updates, state.manual_channels)
+                held = qlc.held_channels()
+                if held:
+                    updates = drop_held_channels(updates, held)
+                # Test wave button: a hand-fired wave, visible over the desk.
+                updates = test_wave_frame(updates, now)
+                state.show_channels = dict(updates)
+                # Grand Master dims everything this app drives (engine, Aim,
+                # desk); All White below still means full white.
+                updates = apply_master(updates, state.fixtures, state.master)
+                # Flash buttons: full white while held, over the master.
+                updates = flash_frame(updates, now)
+                # All White runs last: it beats engine, Aim, manual and holds.
+                updates = apply_all_white(
+                    updates, state.fixtures, state.white_universes
+                )
+                # Channel Copy runs after every writer so a target always equals
+                # its source's final value. Protected channels still win below.
+                updates = channel_copy.apply(
+                    updates, state.copy_sources, state.channels
+                )
+                # Protected holds ride every frame so they survive reconnects and
+                # are enforced even when no writer touches the channel. The final
+                # authority is still the choke point inside set_channels.
+                updates = apply_protected_holds(updates, qlc.protected_map())
+                if VERBOSE >= 1:
+                    log_aim_head_status(
+                        state.fixtures,
+                        state.manual_channels,
+                        held,
+                        state.audio_paused_by_blackout,
+                    )
+                if updates:
+                    if VERBOSE >= 1:
+                        phase0_stats.note_dmx_frame(time.monotonic())
+                    # Every pan/tilt (Aim or engine sweep) skips the QLC+ dead-band:
+                    # dropping 1-2 byte steps made slow sweeps move in 3-byte
+                    # (~6 degree) jumps.
+                    await qlc.set_channels(
+                        updates,
+                        aim_channels=state.aim_layer.last_channels
+                        | moving_head_motion_channels(state.fixtures),
+                    )
+                    # Direct outputs send this frame now instead of waiting for
+                    # their own refresh tick (one sampling delay less).
+                    if direct_output.active:
+                        direct_output.flush()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one bad frame must not stop the lights
+            # Without this, any error (a bad fixture, a node bug, a dropped
+            # socket) ends the task silently and the rig freezes until restart.
+            note_loop_error("DMX", exc)
+            now = time.monotonic()
 
         # Put a frame exactly on the next clock beat, so the flash timing
         # does not depend on where the beat falls between two frames.
-        beat_at = clock_next_show_time(state.beat_clock, now, beat_clock_offset())
+        beat_at = clock_next_show_time(active_beat_clock(), now, beat_clock_offset())
         # A beat just after the next regular frame stretches this wait a
         # little instead (frames never come closer than the minimum gap).
         if (
@@ -3201,69 +3723,85 @@ async def telemetry_loop() -> None:
         if now > next_push:
             # A send overran its slot; resume from now instead of bursting.
             next_push = now
-        active_channels = active_channel_payload(get_merged_channels(now))
-        if VERBOSE >= 1:
-            phase0_stats.note_telemetry(now, active_channels)
-        functions_version = state.functions_version
-        spectrum_bins = state.spectrum_bins
-        spectrum_active = state.spectrum_wanted and state.audio_enabled
-        if not spectrum_active:
-            last_spectrum = None
-        payload = {
-            "type": "telemetry",
-            "qlc_connected": state.qlc_connected,
-            "audio_enabled": state.audio_enabled,
-            "audio_paused_by_blackout": state.audio_paused_by_blackout,
-            "all_white": sorted(state.white_universes),
-            "audio_device": state.audio_device_name,
-            "audio_error": state.audio_error,
-            "audio_available": state.audio_available,
-            "config_version": state.config_version,
-            "config_source": state.config_source,
-            "config_error": state.config_error,
-            # Meters are only meaningful while audio drives the output. Sending
-            # changing values with audio off would keep idle UI tabs awake.
-            "bass": round(state.bass, 3) if state.audio_enabled else 0.0,
-            "mid": round(state.mid, 3) if state.audio_enabled else 0.0,
-            "high": round(state.high, 3) if state.audio_enabled else 0.0,
-            "beat": round(state.beat, 3) if state.audio_enabled else 0.0,
-            # Lets the Audio tab plot the wash dimmer with the same fade-out
-            # the fixtures get when the music stops.
-            "presence": round(state.presence, 3) if state.audio_enabled else 0.0,
-            # Beat clock: BPM shows only while it is locked or holding.
-            "beat_lock": state.beat_lock if state.audio_enabled else "",
-            "bpm": round(state.beat_bpm, 1)
-            if state.audio_enabled and state.beat_lock and state.beat_bpm
-            else None,
-            "nodes_enabled": state.nodes.enabled,
-            "nodes_fault": state.nodes.fault,
-            "nodes_guard": state.nodes.guard_active,
-            "channels": active_channels,
-            "functions_version": functions_version,
-        }
-        aim_payload = aim_telemetry_payload()
-        if aim_payload is not None:
-            payload["aim"] = aim_payload
-            blockers = aim_blockers_payload(
-                state.fixtures,
-                state.manual_channels,
-                qlc.held_channels(),
-                state.audio_paused_by_blackout,
-            )
-            if blockers:
-                payload["aim_blockers"] = blockers
-        if functions_version != last_functions_version:
-            payload["functions"] = state.functions
-            last_functions_version = functions_version
-        if spectrum_active and spectrum_bins and spectrum_bins != last_spectrum:
-            payload["spectrum"] = list(spectrum_bins)
-            last_spectrum = spectrum_bins
-        # ML status changes a few times per second at most; send on change.
-        ml_status = ml_status_payload(now)
-        if ml_status != last_ml:
-            payload["ml"] = ml_status
-            last_ml = ml_status
-        await ui_hub.broadcast(payload)
+        try:
+            active_channels = active_channel_payload(get_merged_channels(now))
+            if VERBOSE >= 1:
+                phase0_stats.note_telemetry(now, active_channels)
+            functions_version = state.functions_version
+            spectrum_bins = state.spectrum_bins
+            spectrum_active = state.spectrum_wanted and state.audio_enabled
+            if not spectrum_active:
+                last_spectrum = None
+            payload = {
+                "type": "telemetry",
+                "qlc_connected": state.qlc_connected,
+                "audio_enabled": state.audio_enabled,
+                "audio_paused_by_blackout": state.audio_paused_by_blackout,
+                "all_white": sorted(state.white_universes),
+                "master": round(state.master, 3),
+                "audio_device": state.audio_device_name,
+                "audio_error": state.audio_error,
+                "audio_available": state.audio_available,
+                "config_version": state.config_version,
+                "config_source": state.config_source,
+                "config_error": state.config_error,
+                # Meters are only meaningful while audio drives the output. Sending
+                # changing values with audio off would keep idle UI tabs awake.
+                "bass": round(state.bass, 3) if state.audio_enabled else 0.0,
+                "mid": round(state.mid, 3) if state.audio_enabled else 0.0,
+                "high": round(state.high, 3) if state.audio_enabled else 0.0,
+                "beat": round(state.beat, 3) if state.audio_enabled else 0.0,
+                # Lets the Audio tab plot the wash dimmer with the same fade-out
+                # the fixtures get when the music stops.
+                "presence": round(state.presence, 3) if state.audio_enabled else 0.0,
+                # Beat clock: BPM shows only while it is locked or holding.
+                "beat_lock": state.beat_lock if state.audio_enabled else "",
+                "bpm": round(state.beat_bpm, 1)
+                if state.audio_enabled and state.beat_lock and state.beat_bpm
+                else None,
+                "tap_bpm": round(state.tap.bpm, 1) if state.tap.active else None,
+                "flash": sorted(state.flash),
+                "nodes_enabled": state.nodes.enabled,
+                "nodes_fault": state.nodes.fault,
+                "nodes_guard": state.nodes.guard_active,
+                "channels": active_channels,
+                "functions_version": functions_version,
+            }
+            if LOOP_ERRORS:
+                payload["loop_errors"] = loop_errors_payload()
+            look_status = state.look_player.status(now)
+            if look_status is not None:
+                payload["look"] = look_status
+            chaser_status = state.chaser_player.status()
+            if chaser_status is not None:
+                payload["chaser"] = chaser_status
+            aim_payload = aim_telemetry_payload()
+            if aim_payload is not None:
+                payload["aim"] = aim_payload
+                blockers = aim_blockers_payload(
+                    state.fixtures,
+                    state.manual_channels,
+                    qlc.held_channels(),
+                    state.audio_paused_by_blackout,
+                )
+                if blockers:
+                    payload["aim_blockers"] = blockers
+            if functions_version != last_functions_version:
+                payload["functions"] = state.functions
+                last_functions_version = functions_version
+            if spectrum_active and spectrum_bins and spectrum_bins != last_spectrum:
+                payload["spectrum"] = list(spectrum_bins)
+                last_spectrum = spectrum_bins
+            # ML status changes a few times per second at most; send on change.
+            ml_status = ml_status_payload(now)
+            if ml_status != last_ml:
+                payload["ml"] = ml_status
+                last_ml = ml_status
+            await ui_hub.broadcast(payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - keep the UI live
+            note_loop_error("Telemetry", exc)
         delay = next_push - time.monotonic()
         if delay > 0:
             await asyncio.sleep(delay)
@@ -3287,7 +3825,65 @@ def public_output_config() -> dict[str, Any]:
             "port": (out.get("usb") or {}).get("port", ""),
             "universe": (out.get("usb") or {}).get("universe", 1),
         },
+        # Input/Output tab patch (saved; takes effect when the engine restarts).
+        "universes": universe_io.universes_from_config(out),
+        "audio_device": str((state.config.get("audio") or {}).get("device") or ""),
     }
+
+
+def audio_output_devices() -> list[str]:
+    """Speaker names the loopback capture can use (empty without soundcard)."""
+    if sc is None:
+        return []
+    try:
+        return [str(s.name) for s in sc.all_speakers()]
+    except Exception:
+        return []
+
+
+def pick_capture_speaker() -> Any:
+    """The speaker chosen on the Input/Output tab, else the system default."""
+    wanted = str((state.config.get("audio") or {}).get("device") or "").strip()
+    if wanted:
+        try:
+            for speaker in sc.all_speakers():
+                if str(speaker.name) == wanted:
+                    return speaker
+        except Exception:
+            pass
+    return sc.default_speaker()
+
+
+def io_state_payload(scan: bool = False, monitor: int | None = None) -> dict[str, Any]:
+    """Live status for the Input/Output tab (+ device scan / DMX monitor)."""
+    payload: dict[str, Any] = {
+        "type": "io_state",
+        "status": direct_output.status(state.qlc_connected),
+        "running": [
+            {"universe": e["universe"], "output": e["output"], "input": e["input"], "passthrough": e["passthrough"]}
+            for e in direct_output.universes
+        ],
+        "audio_device": state.audio_device_name,
+        "audio_available": state.audio_available,
+    }
+    if scan:
+        payload["devices"] = {
+            "usb": universe_io.scan_usb_devices(),
+            "interfaces": universe_io.local_ipv4_addresses(),
+            "audio": audio_output_devices(),
+        }
+    if monitor is not None and 1 <= monitor <= dmx_output.MAX_UNIVERSES:
+        if direct_output.uses_qlc:
+            base = (monitor - 1) * dmx_output.DMX_CHANNELS
+            values = [int(state.channels.get(base + i + 1, 0)) for i in range(dmx_output.DMX_CHANNELS)]
+        else:
+            values = list(direct_output.frame(monitor))
+        payload["monitor"] = {
+            "universe": monitor,
+            "output": values,
+            "input": list(direct_output.input_frame(monitor)),
+        }
+    return payload
 
 
 def request_engine_restart(delay: float = 0.3) -> bool:
@@ -3309,18 +3905,25 @@ def get_full_snapshot() -> dict[str, Any]:
     return {
         "type": "snapshot",
         "qlc_connected": state.qlc_connected,
-        "output_backend": direct_output.backend if direct_output.active else "qlc",
+        "output_backend": direct_output.backend,
         # Saved output settings (take effect when the engine restarts).
         "output_cfg": public_output_config(),
         "supervised": SUPERVISED,
         "config_version": state.config_version,
         "config_source": state.config_source,
         "config_error": state.config_error,
+        "looks": looks_payload(),
+        "chasers": chasers.payload(state.chasers),
+        "chaser": state.chaser_player.status(),
+        "remote": remote_payload(),
+        "look": state.look_player.status(time.monotonic()),
         "audio_enabled": state.audio_enabled,
         "audio_paused_by_blackout": state.audio_paused_by_blackout,
         "all_white": sorted(state.white_universes),
+        "master": round(state.master, 3),
         "protected_channels": state.protected_channels,
         "protected_keys": sorted(qlc.protected_map()),
+        "channel_copies": state.channel_copies,
         "audio_mode": state.audio_mode,
         "beat_sensitivity": state.beat_sensitivity,
         "attack_rate": state.attack_rate,
@@ -3331,6 +3934,8 @@ def get_full_snapshot() -> dict[str, Any]:
         "min_brightness": state.min_brightness,
         "max_brightness": state.max_brightness,
         "kick_boost": state.kick_boost,
+        "beat_wave": state.beat_wave,
+        "beat_wave_ms": state.beat_wave_ms,
         "beam_spread": state.beam_spread,
         "bands": {
             "bass_hz": list(state.bass_hz),
@@ -3393,7 +3998,7 @@ def aim_calibrate_reply(msg: dict[str, Any]) -> dict[str, Any]:
     result = aim.solve_scales(
         head,
         state.aim_config,
-        aim.normalize_calibration(fixture.get("aim")),
+        aim.fixture_calibration(fixture),
         (msg.get("target_u"), msg.get("target_v")),
         (msg.get("observed_u"), msg.get("observed_v")),
         height,
@@ -3495,6 +4100,9 @@ def apply_preset(name: str) -> bool:
     state.min_brightness = finite_float(preset.get("min_brightness"), state.min_brightness)
     state.max_brightness = finite_float(preset.get("max_brightness"), state.max_brightness)
     state.kick_boost = finite_float(preset.get("kick_boost"), state.kick_boost)
+    if "beat_wave" in preset:
+        state.beat_wave = beatwave.clean_mode(preset.get("beat_wave"))
+        state.beat_wave_ms = beatwave.clamp_ms(preset.get("beat_wave_ms"), state.beat_wave_ms)
     state.beam_spread = int(finite_float(preset.get("beam_spread"), state.beam_spread))
     state.trusses = normalize_trusses(preset.get("trusses"))
     state.replace_fixtures(normalize_fixtures(preset.get("fixtures", []), state.trusses))
@@ -3515,35 +4123,44 @@ def start_audio_capture(stop_event: threading.Event) -> threading.Thread | None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Windows logs a traceback each time a browser drops its socket.
+    webstatic.quiet_connection_resets()
     stop_event = threading.Event()
     if start_audio_capture(stop_event) is not None:
         # ML workers only make sense with captured audio; each one loads its
         # package lazily and reports "unavailable" when it is not installed.
         music.start()
 
-    # The backend is read once at startup; changing it needs a restart.
+    # The patch is read once at startup; changing it needs a restart.
     direct_output.configure(state.config.get("output"))
-    if direct_output.active:
-        print(f"[DMX] Output backend: {direct_output.backend} (QLC+ bridge off)")
-        if direct_output.is_usb:
-            usb_universe = direct_output.usb_universe()
-            skipped = sorted(
-                {
-                    str(fx.get("label") or fx.get("id"))
-                    for fx in state.config.get("fixtures", [])
-                    if clamp_universe(fx.get("universe", 1)) != usb_universe
-                }
-            )
-            if skipped:
-                print(
-                    f"[DMX] USB output sends universe {usb_universe} only; "
-                    f"not output: {', '.join(skipped)}"
-                )
-        qlc_task = asyncio.create_task(direct_output.run_forever())
-        poll_task = asyncio.create_task(asyncio.Event().wait())
+    for entry in direct_output.universes:
+        print(
+            f"[IO] {entry['name']}: output {universe_io.describe_output(entry['output'])}"
+            + ("" if entry["output"].get("enabled", True) else " (off)")
+            + (f", input {universe_io.PLUGIN_LABELS[entry['input']['plugin']]}"
+               if entry["input"]["plugin"] != "none" else "")
+            + (", passthrough" if entry["passthrough"] else "")
+        )
+    if direct_output.active or direct_output.has_inputs:
+        unpatched = sorted(
+            {
+                str(fx.get("label") or fx.get("id"))
+                for fx in state.config.get("fixtures", [])
+                if direct_output.entry(clamp_universe(fx.get("universe", 1)))["output"]["plugin"] == "none"
+            }
+        )
+        if unpatched and not direct_output.uses_qlc:
+            print(f"[IO] No output patched for: {', '.join(unpatched)}")
+        io_task = asyncio.create_task(direct_output.run_forever())
     else:
+        io_task = asyncio.create_task(asyncio.Event().wait())
+    if direct_output.uses_qlc:
         qlc_task = asyncio.create_task(qlc.run_forever())
         poll_task = asyncio.create_task(qlc.poll_loop())
+    else:
+        print(f"[DMX] Output backend: {direct_output.backend} (QLC+ bridge off)")
+        qlc_task = asyncio.create_task(asyncio.Event().wait())
+        poll_task = asyncio.create_task(asyncio.Event().wait())
     dmx_task = asyncio.create_task(dmx_loop())
     telemetry_task = asyncio.create_task(telemetry_loop())
     stats_task = asyncio.create_task(phase0_stats_loop())
@@ -3560,6 +4177,7 @@ async def lifespan(app: FastAPI):
     music.stop()
     scene_task.cancel()
     qlc_task.cancel()
+    io_task.cancel()
     poll_task.cancel()
     dmx_task.cancel()
     telemetry_task.cancel()
@@ -3586,9 +4204,116 @@ async def serve_vendor(name: str):
     return webstatic.vendor_response(name)
 
 
+# Same gate as web.py, for `python app.py` on its own (the engine behind
+# web.py only listens on 127.0.0.1, so it never sees another device).
+app.add_middleware(
+    webstatic.RemoteKeyGate,
+    get_key=lambda: str(state.config.get("server", {}).get("remote_key") or ""),
+)
+
+
 @app.get("/")
 async def serve_dashboard():
     return webstatic.dashboard_response()
+
+
+@app.get("/remote")
+async def serve_remote():
+    return webstatic.remote_response()
+
+
+_REMOTE_IPS: tuple[float, list[str]] = (-1e9, [])
+
+
+def remote_ips() -> list[str]:
+    """This computer's LAN addresses, looked up at most every 30 s (a
+    snapshot goes out often and the lookup can be slow on Windows)."""
+    global _REMOTE_IPS
+    now = time.monotonic()
+    if now - _REMOTE_IPS[0] > 30.0:
+        _REMOTE_IPS = (now, [ip for ip in universe_io.local_ipv4_addresses() if not ip.startswith("127.")])
+    return _REMOTE_IPS[1]
+
+
+def remote_payload() -> dict[str, Any]:
+    """Phone remote settings for Settings > Connection."""
+    srv = state.config.get("server", {})
+    lan = str(srv.get("host", "127.0.0.1")) in ("0.0.0.0", "::", "")
+    key = str(srv.get("remote_key") or "")
+    port = int(srv.get("port", 8000))
+    urls = (
+        [f"http://{ip}:{port}/remote?key={key}" for ip in remote_ips()]
+        if lan and key else []
+    )
+    return {"lan": lan, "key": key, "urls": urls, "supervised": SUPERVISED,
+            "qr": remote_qr_available()}
+
+
+def remote_origin_url(origin: str, key: str) -> str | None:
+    """``<origin>/remote?key=<key>`` for a bare http(s) origin, else None."""
+    from urllib.parse import urlsplit
+
+    if not key or len(origin) > 300:
+        return None
+    try:
+        parts = urlsplit(origin)
+        parts.port  # raises on a bad port
+    except ValueError:
+        return None
+    if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username
+            or parts.password or parts.path not in ("", "/") or parts.query or parts.fragment):
+        return None
+    return f"{parts.scheme}://{parts.netloc}/remote?key={key}"
+
+
+def remote_qr_available() -> bool:
+    """QR codes need the small pure-Python ``segno`` package (optional)."""
+    try:
+        import segno  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def remote_qr_svg(text: str) -> bytes:
+    """A QR code for ``text`` as SVG (black on white, 4-module quiet zone)."""
+    import io
+    import segno
+
+    buf = io.BytesIO()
+    segno.make(text, error="m").save(buf, kind="svg", scale=8, border=4, xmldecl=False,
+                                     dark="#000", light="#fff")
+    return buf.getvalue()
+
+
+def set_remote_access(lan: bool, new_key: bool = False) -> dict[str, Any]:
+    """Open or close the web UI to the network; a new key locks out old links."""
+    srv = state.config.setdefault("server", {})
+    srv["host"] = "0.0.0.0" if lan else "127.0.0.1"
+    if lan and (new_key or not srv.get("remote_key")):
+        srv["remote_key"] = f"{secrets.randbelow(10**6):06d}"
+    state.persist_runtime_to_config()
+    return remote_payload()
+
+
+@app.get("/api/remote_qr.svg")
+async def api_remote_qr(i: int = 0, origin: str = ""):
+    """QR code of phone remote URL number ``i``: only URLs this app shows,
+    so the endpoint cannot be used to make arbitrary codes. With ``origin``
+    (the address the page was opened on, e.g. a tunnel), the code is
+    ``<origin>/remote?key=<key>``."""
+    info = remote_payload()
+    urls = info["urls"]
+    if origin:
+        tunnel = remote_origin_url(origin, info["key"])
+        urls = [tunnel] if tunnel else []
+        i = 0
+    if not 0 <= i < len(urls):
+        return JSONResponse({"ok": False, "error": "no phone remote URL"}, status_code=404)
+    if not remote_qr_available():
+        return JSONResponse({"ok": False, "error": "install segno for QR codes"}, status_code=501)
+    return Response(remote_qr_svg(urls[i]), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/state")
@@ -3689,10 +4414,287 @@ async def apply_protected_channel_entries(raw: Any) -> bool:
     return True
 
 
-@app.post("/api/blackout/{universe}")
-async def api_blackout(universe: int):
+async def apply_channel_copies(copies: list[dict[str, int]]) -> None:
+    """Install a validated copy list, save it, and release removed targets."""
+    old = state.set_channel_copies(copies)
+    state.persist_runtime_to_config()
+    manual = {
+        (universe - 1) * 512 + channel: value
+        for (universe, channel), value in state.manual_channels.items()
+    }
+    frame = channel_copy.release_frame(old, state.copy_sources, manual)
+    if frame:
+        async with qlc.frame_lock:
+            await qlc.set_channels(frame)
+
+
+async def handle_look_message(mtype: str, msg: dict[str, Any]) -> dict[str, Any]:
+    """Save / recall / edit built-in Looks. Bad input is answered, never fatal."""
+    now = time.monotonic()
+    if mtype == "release_look":
+        # Stop the Look: every desk override goes back to the show.
+        async with qlc.frame_lock:
+            state.look_player.cancel()
+            zeros = state.release_manual_channels(sorted(manual_globals()))
+            if zeros:
+                await qlc.set_channels(zeros)
+        return {"ok": True}
+    name = looks.clean_name(msg.get("name"))
+    look = looks.find(state.looks, name)
+    if mtype == "save_look":
+        if not name:
+            return {"ok": False, "error": "Give the Look a name."}
+        source = "desk" if msg.get("source") == "desk" else "output"
+        patched = {
+            (universe - 1) * 512 + channel
+            for universe, channel in fixture_channel_keys(state.fixtures)
+        }
+        channels = looks.capture(source, manual_globals(), show_output(), patched)
+        if not channels:
+            return {"ok": False, "error": "Nothing to save: the Desk has no faders up."}
+        entry = {
+            "name": name,
+            "fade_ms": looks.clamp_fade_ms(
+                msg.get("fade_ms"), look["fade_ms"] if look else looks.DEFAULT_FADE_MS
+            ),
+            "channels": channels,
+        }
+        if look is not None:
+            state.looks[state.looks.index(look)] = entry  # overwrite in place
+        elif len(state.looks) >= looks.MAX_LOOKS:
+            return {"ok": False, "error": f"At most {looks.MAX_LOOKS} Looks."}
+        else:
+            state.looks.append(entry)
+        save_looks()
+        return {"ok": True, "name": name, "count": len(channels)}
+    if look is None:
+        return {"ok": False, "error": f"No Look named '{name}'."}
+    if mtype == "go_look":
+        fade = msg.get("fade_ms")
+        async with qlc.frame_lock:
+            # One show at a time: a Look takes over from a running chaser.
+            state.chaser_player.stop()
+            state.look_player.go(
+                look,
+                manual_globals(),
+                show_output(),
+                now,
+                None if fade is None else looks.clamp_fade_ms(fade),
+            )
+        return {"ok": True, "name": look["name"]}
+    if mtype == "update_look":
+        if "fade_ms" in msg:
+            look["fade_ms"] = looks.clamp_fade_ms(msg.get("fade_ms"), look["fade_ms"])
+        if "new_name" in msg:
+            new_name = looks.clean_name(msg.get("new_name"))
+            other = looks.find(state.looks, new_name)
+            if not new_name or (other is not None and other is not look):
+                return {"ok": False, "error": "That name is empty or already used."}
+            if state.look_player.name == look["name"]:
+                state.look_player.name = new_name
+            look["name"] = new_name
+        save_looks()
+        return {"ok": True, "name": look["name"]}
+    if mtype == "move_look":
+        try:
+            step = int(msg.get("step", 0))
+        except (TypeError, ValueError):
+            step = 0
+        i = state.looks.index(look)
+        j = max(0, min(len(state.looks) - 1, i + step))
+        state.looks.insert(j, state.looks.pop(i))
+        save_looks()
+        return {"ok": True, "name": look["name"]}
+    # delete_look
+    state.looks.remove(look)
+    if state.look_player.name == look["name"]:
+        state.look_player.cancel(forget=True)
+    save_looks()
+    return {"ok": True}
+
+
+CHASER_MESSAGES = (
+    "make_chaser", "new_chaser", "update_chaser", "delete_chaser", "move_chaser",
+    "add_chaser_step", "delete_chaser_step", "move_chaser_step",
+    "go_chaser", "stop_chaser",
+)
+
+
+def chaser_fixtures(msg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Lights the quick maker uses: by id, else by bar, else every light."""
+    ids = {str(i) for i in msg.get("fixtures") or [] if isinstance(i, (str, int))}
+    bars = {str(i) for i in msg.get("trusses") or [] if isinstance(i, (str, int))}
+    if ids:
+        return [fx for fx in state.fixtures if str(fx.get("id")) in ids]
+    if bars:
+        return [fx for fx in state.fixtures if str(fx.get("truss_id")) in bars]
+    return list(state.fixtures)
+
+
+def patched_globals() -> set[int]:
+    return {
+        (universe - 1) * 512 + channel
+        for universe, channel in fixture_channel_keys(state.fixtures)
+    }
+
+
+def chaser_wave_map(chaser: dict[str, Any]) -> dict[int, float]:
+    """{channel: place on the beat wave} for the lights a chaser uses."""
+    mode = chaser.get("wave", "off")
+    if mode == "off":
+        return {}
+    used: set[int] = set()
+    for step in chaser["steps"]:
+        used.update(step["channels"])
+    owners: list[tuple[dict[str, Any], list[int]]] = []
+    for fx in state.fixtures:
+        base = fixture_profiles.base_channel(fx)
+        chans = [ch for ch in range(base, base + fixture_channel_width(fx.get("mode"))) if ch in used]
+        if chans:
+            owners.append((fx, chans))
+    places = beatwave.positions([fx for fx, _c in owners], state.trusses, mode)
+    return {ch: places.get(str(fx.get("id")), 0.0) for fx, chans in owners for ch in chans}
+
+
+async def start_chaser(chaser: dict[str, Any]) -> None:
+    """Start a chaser. A recalled Look is released first (it would hide the
+    chase), while plain desk faders the user set stay where they are."""
+    now = time.monotonic()
+    async with qlc.frame_lock:
+        output = show_output()
+        zeros: list[tuple[int, int]] = []
+        if state.look_player.name is not None:
+            state.look_player.cancel()
+            zeros = state.release_manual_channels(sorted(manual_globals()))
+        state.chaser_player.go(chaser, output, now)
+        state.chaser_player.wave_map = chaser_wave_map(chaser)
+        # Look channels the chase does not use go dark (they used to keep the
+        # Look's last value, since nothing drives them any more). Channels
+        # the chase drives fade from the Look instead of blinking to 0.
+        mine = state.chaser_player.channels()
+        zeros = [(ch, value) for ch, value in zeros if ch not in mine]
+        if zeros:
+            await qlc.set_channels(zeros)
+
+
+async def handle_chaser_message(mtype: str, msg: dict[str, Any]) -> dict[str, Any]:
+    """Make / edit / play built-in Chasers. Bad input is answered, never fatal."""
+    if mtype == "stop_chaser":
+        async with qlc.frame_lock:
+            state.chaser_player.stop()
+        return {"ok": True}
+    name = chasers.clean_name(msg.get("name"))
+    chaser = chasers.find(state.chasers, name)
+    if mtype in ("make_chaser", "new_chaser"):
+        if len(state.chasers) >= chasers.MAX_CHASERS:
+            return {"ok": False, "error": f"At most {chasers.MAX_CHASERS} chasers."}
+        pattern = chasers.pick(msg.get("pattern"), chasers.PATTERNS, "chase")
+        steps: list[dict[str, Any]] = []
+        if mtype == "make_chaser":
+            fixtures = chaser_fixtures(msg)
+            if not fixtures:
+                return {"ok": False, "error": "Pick at least one light."}
+            colours = [c for c in map(chasers.parse_colour, msg.get("colours") or []) if c][:8]
+            direction = chasers.pick(msg.get("direction"), chasers.DIRECTIONS, "ltr")
+            steps = chasers.make_steps(fixtures, pattern, colours, direction)
+        entry = {
+            "name": chasers.unique_name(state.chasers, name or pattern.capitalize()),
+            **chasers.normalize_settings(msg),
+            "steps": steps,
+        }
+        state.chasers.append(entry)
+        save_chasers()
+        if mtype == "make_chaser" and msg.get("go") is True:
+            await start_chaser(entry)
+        return {"ok": True, "name": entry["name"], "steps": len(steps)}
+    if chaser is None:
+        return {"ok": False, "error": f"No chaser named '{name}'."}
+    if mtype == "go_chaser":
+        if not chaser["steps"]:
+            return {"ok": False, "error": "This chaser has no steps yet."}
+        await start_chaser(chaser)
+        return {"ok": True, "name": chaser["name"]}
+    if mtype == "update_chaser":
+        chaser.update(chasers.normalize_settings(msg, chaser))
+        if state.chaser_player.chaser is chaser:
+            state.chaser_player.wave_map = chaser_wave_map(chaser)
+        if "new_name" in msg:
+            new_name = chasers.clean_name(msg.get("new_name"))
+            other = chasers.find(state.chasers, new_name)
+            if not new_name or (other is not None and other is not chaser):
+                return {"ok": False, "error": "That name is empty or already used."}
+            chaser["name"] = new_name
+        save_chasers()
+        return {"ok": True, "name": chaser["name"]}
+    if mtype == "move_chaser":
+        try:
+            step = int(msg.get("step", 0))
+        except (TypeError, ValueError):
+            step = 0
+        i = state.chasers.index(chaser)
+        j = max(0, min(len(state.chasers) - 1, i + step))
+        state.chasers.insert(j, state.chasers.pop(i))
+        save_chasers()
+        return {"ok": True, "name": chaser["name"]}
+    if mtype == "delete_chaser":
+        if state.chaser_player.chaser is chaser:
+            async with qlc.frame_lock:
+                state.chaser_player.stop()
+        state.chasers.remove(chaser)
+        save_chasers()
+        return {"ok": True}
+    steps = chaser["steps"]
+    if mtype == "add_chaser_step":
+        if len(steps) >= chasers.MAX_STEPS:
+            return {"ok": False, "error": f"At most {chasers.MAX_STEPS} steps."}
+        look_name = msg.get("look")
+        if look_name:
+            look = looks.find(state.looks, look_name)
+            if look is None:
+                return {"ok": False, "error": f"No Look named '{looks.clean_name(look_name)}'."}
+            step = {"label": look["name"], "channels": dict(look["channels"])}
+        else:
+            source = "desk" if msg.get("source") == "desk" else "output"
+            channels = looks.capture(source, manual_globals(), show_output(), patched_globals())
+            if not channels:
+                return {"ok": False, "error": "Nothing to add: the Desk has no faders up."}
+            step = {"label": "Desk" if source == "desk" else "Snapshot", "channels": channels}
+        steps.append(step)
+        if state.chaser_player.chaser is chaser:
+            state.chaser_player.wave_map = chaser_wave_map(chaser)
+        save_chasers()
+        return {"ok": True, "name": chaser["name"], "steps": len(steps)}
+    try:
+        index = int(msg.get("index"))
+    except (TypeError, ValueError):
+        index = -1
+    if not 0 <= index < len(steps):
+        return {"ok": False, "error": "No such step."}
+    if mtype == "delete_chaser_step":
+        steps.pop(index)
+        if not steps and state.chaser_player.chaser is chaser:
+            async with qlc.frame_lock:
+                state.chaser_player.stop()
+    else:  # move_chaser_step
+        try:
+            delta = int(msg.get("step", 0))
+        except (TypeError, ValueError):
+            delta = 0
+        j = max(0, min(len(steps) - 1, index + delta))
+        steps.insert(j, steps.pop(index))
+    save_chasers()
+    return {"ok": True, "name": chaser["name"], "steps": len(steps)}
+
+
+async def blackout_universe(target: int) -> None:
+    """Blackout one universe: audio, Looks, chasers and flashes stop, and
+    that universe's channels go to 0.
+
+    Only that universe's desk faders are released. Clearing every universe's
+    faders left the other universe's desk channels lit (nothing zeroed them
+    and nothing drove them any more) while the Desk showed them released.
+    """
     state.set_audio_enabled(False, blackout=True)
-    target = clamp_universe(universe)
     count = blackout_channel_count(
         target,
         state.fixtures,
@@ -3702,11 +4704,40 @@ async def api_blackout(universe: int):
     zeros = [(offset + i + 1, 0) for i in range(count)]
     async with qlc.frame_lock:
         zeros.extend(state.take_raw_dmx_release())
-        state.manual_channels.clear()
+        state.look_player.cancel()
+        state.chaser_player.stop()
+        state.test_wave.start(0.0, {})
+        state.flash.clear()
+        for key in [key for key in state.manual_channels if key[0] == target]:
+            del state.manual_channels[key]
         state.clear_white_universe(target)
         await qlc.set_channels(zeros, force=True)
     await ui_hub.broadcast(get_full_snapshot())
+
+
+@app.post("/api/blackout/{universe}")
+async def api_blackout(universe: int):
+    target = clamp_universe(universe)
+    await blackout_universe(target)
     return {"ok": True, "universe": target}
+
+
+# Bad UI messages per socket in the last WS_ERROR_WINDOW_SEC; a client past
+# the limit is dropped (it is looping on something broken).
+WS_ERROR_WINDOW_SEC = 10.0
+WS_ERROR_LIMIT = 50
+_ws_errors: dict[int, list[float]] = {}
+
+
+def note_ws_message_error(ws: Any, raw: str, exc: BaseException) -> bool:
+    """Log one bad message; False once this socket sent too many to keep."""
+    now = time.monotonic()
+    stamps = [t for t in _ws_errors.get(id(ws), []) if now - t < WS_ERROR_WINDOW_SEC]
+    stamps.append(now)
+    _ws_errors[id(ws)] = stamps
+    if len(stamps) <= 3 or len(stamps) % 10 == 0:
+        print(f"[WS] Ignored a bad message ({type(exc).__name__}: {exc}): {raw[:120]!r}")
+    return len(stamps) <= WS_ERROR_LIMIT
 
 
 @app.websocket("/ws")
@@ -3717,435 +4748,573 @@ async def dashboard_ws(ws: WebSocket):
         await ws.send_text(json.dumps(get_full_snapshot()))
         while True:
             raw = await ws.receive_text()
-            msg = json.loads(raw)
-            mtype = msg.get("type")
+            try:
+                msg = json.loads(raw)
+                mtype = msg.get("type")
 
-            if mtype == "client_perf" and APP_PERF:
-                try:
-                    cp = {k: float(msg.get(k, 0) or 0) for k in (
-                        "b_rate", "gap_mean", "gap_std", "gap_max", "r_rate",
-                        "apply_rate", "apply_avg", "apply_max", "long_rate",
-                        "long_max", "writes_rate",
-                    )}
-                except (TypeError, ValueError):
-                    cp = None
-                if cp is not None:
-                    print(
-                        f"[ClientPerf] tab={str(msg.get('tab', '?'))[:8]} "
-                        f"vis={str(msg.get('vis', '?'))[:8]} "
-                        f"focus={bool(msg.get('focus'))} "
-                        f"B/s={cp['b_rate']:.1f} "
-                        f"gaps={cp['gap_mean']:.1f}/{cp['gap_std']:.1f}/{cp['gap_max']:.0f}ms "
-                        f"R/s={cp['r_rate']:.1f} apply/s={cp['apply_rate']:.1f} "
-                        f"({cp['apply_avg']:.2f}/{cp['apply_max']:.2f}ms) "
-                        f"long/s={cp['long_rate']:.1f} max={cp['long_max']:.0f}ms "
-                        f"writes/s={cp['writes_rate']:.0f}"
-                    )
+                if mtype == "client_perf" and APP_PERF:
+                    try:
+                        cp = {k: float(msg.get(k, 0) or 0) for k in (
+                            "b_rate", "gap_mean", "gap_std", "gap_max", "r_rate",
+                            "apply_rate", "apply_avg", "apply_max", "long_rate",
+                            "long_max", "writes_rate",
+                        )}
+                    except (TypeError, ValueError):
+                        cp = None
+                    if cp is not None:
+                        print(
+                            f"[ClientPerf] tab={str(msg.get('tab', '?'))[:8]} "
+                            f"vis={str(msg.get('vis', '?'))[:8]} "
+                            f"focus={bool(msg.get('focus'))} "
+                            f"B/s={cp['b_rate']:.1f} "
+                            f"gaps={cp['gap_mean']:.1f}/{cp['gap_std']:.1f}/{cp['gap_max']:.0f}ms "
+                            f"R/s={cp['r_rate']:.1f} apply/s={cp['apply_rate']:.1f} "
+                            f"({cp['apply_avg']:.2f}/{cp['apply_max']:.2f}ms) "
+                            f"long/s={cp['long_rate']:.1f} max={cp['long_max']:.0f}ms "
+                            f"writes/s={cp['writes_rate']:.0f}"
+                        )
 
-            elif mtype == "node_select_preview":
-                now_preview = time.monotonic()
-                preview_times[:] = [
-                    stamp for stamp in preview_times if now_preview - stamp < 1.0
-                ]
-                if len(preview_times) < 20:
-                    preview_times.append(now_preview)
-                    req = msg.get("req")
-                    universe = msg.get("universe")
-                    channel = msg.get("channel")
-                    if not isinstance(universe, str) or not isinstance(channel, str):
-                        result = {
-                            "ok": False,
-                            "errors": {
-                                "universe": None if isinstance(universe, str) else "must be text",
-                                "channel": None if isinstance(channel, str) else "must be text",
-                            },
-                            "count": 0,
-                            "summary": "",
-                        }
-                    else:
-                        try:
-                            limit_from = int(msg.get("limit_from", 1))
-                            limit_to = int(msg.get("limit_to", 512))
-                        except (TypeError, ValueError):
-                            limit_from, limit_to = 1, 512
-                        try:
-                            result = nodegraph.preview_selection(
-                                universe, channel, limit_from, limit_to
-                            )
-                        except Exception as exc:
+                elif mtype == "node_select_preview":
+                    now_preview = time.monotonic()
+                    preview_times[:] = [
+                        stamp for stamp in preview_times if now_preview - stamp < 1.0
+                    ]
+                    if len(preview_times) < 20:
+                        preview_times.append(now_preview)
+                        req = msg.get("req")
+                        universe = msg.get("universe")
+                        channel = msg.get("channel")
+                        if not isinstance(universe, str) or not isinstance(channel, str):
                             result = {
                                 "ok": False,
-                                "errors": {"universe": str(exc), "channel": str(exc)},
+                                "errors": {
+                                    "universe": None if isinstance(universe, str) else "must be text",
+                                    "channel": None if isinstance(channel, str) else "must be text",
+                                },
                                 "count": 0,
                                 "summary": "",
                             }
-                    try:
-                        await ws.send_text(json.dumps({
-                            "type": "node_select_preview",
-                            "req": req,
-                            **result,
-                        }))
-                    except Exception:
-                        pass
+                        else:
+                            try:
+                                limit_from = int(msg.get("limit_from", 1))
+                                limit_to = int(msg.get("limit_to", 512))
+                            except (TypeError, ValueError):
+                                limit_from, limit_to = 1, 512
+                            try:
+                                result = nodegraph.preview_selection(
+                                    universe, channel, limit_from, limit_to
+                                )
+                            except Exception as exc:
+                                result = {
+                                    "ok": False,
+                                    "errors": {"universe": str(exc), "channel": str(exc)},
+                                    "count": 0,
+                                    "summary": "",
+                                }
+                        try:
+                            await ws.send_text(json.dumps({
+                                "type": "node_select_preview",
+                                "req": req,
+                                **result,
+                            }))
+                        except Exception:
+                            pass
 
-            elif mtype == "upload_config":
-                raw_json = str(msg.get("raw_json", ""))
-                filename = str(msg.get("filename", "config.json"))
-                persist = bool(msg.get("persist", True))
-                ok, err = state.apply_uploaded_config(raw_json, filename=filename, persist_to_disk=persist)
-                await ws.send_text(json.dumps({
-                    "type": "config_upload_result",
-                    "ok": ok,
-                    "filename": filename,
-                    "version": state.config_version,
-                    "error": err,
-                }))
-                if ok:
-                    await ui_hub.broadcast(get_full_snapshot())
-
-            elif mtype == "set_channels":
-                pairs = [(int(u["channel"]), int(u["value"])) for u in msg.get("updates", [])]
-                for ch, val in pairs:
-                    state.set_manual_channel(ch, val)
-
-            elif mtype == "release_channels":
-                try:
-                    channels = [int(ch) for ch in msg.get("channels", [])]
-                except (TypeError, ValueError):
-                    channels = []
-                zeros = state.release_manual_channels(channels)
-                if zeros:
-                    async with qlc.frame_lock:
-                        await qlc.set_channels(zeros)
-
-            elif mtype == "set_aim":
-                # Validation lives in AimState: bad input is ignored, never fatal.
-                before_aim = state.aim.snapshot()
-                if state.aim.set(
-                    msg.get("mode"),
-                    msg.get("u"),
-                    msg.get("v"),
-                    aim.target_bounds(state.aim_config),
-                ):
-                    after_aim = state.aim.snapshot()
-                    if after_aim["mode"] != before_aim["mode"]:
-                        vlog(
-                            1,
-                            f"[Aim] mode {before_aim['mode']} -> {after_aim['mode']} "
-                            f"target ({after_aim['u']:.3f}, {after_aim['v']:.3f})",
-                            "aim_mode",
-                        )
-                    elif (after_aim["u"], after_aim["v"]) != (before_aim["u"], before_aim["v"]):
-                        vlog(
-                            1,
-                            f"[Aim] target ({after_aim['u']:.3f}, {after_aim['v']:.3f})",
-                            "aim_target",
-                        )
-                else:
-                    vlog(
-                        1,
-                        f"[Aim] rejected set_aim mode={msg.get('mode')!r} "
-                        f"u={msg.get('u')!r} v={msg.get('v')!r}",
-                        "aim_reject",
-                    )
-
-            elif mtype == "aim_calibrate":
-                # Read-only: solve and reply, never touch the fixture or config.
-                await ws.send_text(json.dumps(aim_calibrate_reply(msg)))
-
-            elif mtype == "set_spectrum":
-                enabled = msg.get("enabled")
-                if isinstance(enabled, bool):
-                    ui_hub.set_spectrum(ws, enabled)
-
-            elif mtype == "set_ml":
-                apply_ml_settings(msg)
-                await ui_hub.broadcast(get_full_snapshot())
-
-            elif mtype == "set_node_graph":
-                try:
-                    state.nodes.set_graph(msg.get("graph"))
+                elif mtype == "upload_config":
+                    raw_json = str(msg.get("raw_json", ""))
+                    filename = str(msg.get("filename", "config.json"))
+                    persist = bool(msg.get("persist", True))
+                    ok, err = state.apply_uploaded_config(raw_json, filename=filename, persist_to_disk=persist)
                     await ws.send_text(json.dumps({
-                        "type": "node_graph_result",
-                        "ok": True,
-                        "error": None,
-                        "graph_rev": state.nodes.graph_rev,
+                        "type": "config_upload_result",
+                        "ok": ok,
+                        "filename": filename,
+                        "version": state.config_version,
+                        "error": err,
                     }))
-                    changed = json.dumps({
-                        "type": "node_graph_changed",
-                        "graph_rev": state.nodes.graph_rev,
-                    })
-                    for client in list(ui_hub.clients):
-                        if client is ws:
-                            continue
-                        try:
-                            await client.send_text(changed)
-                        except Exception:
-                            pass
-                except Exception as exc:
-                    try:
-                        await ws.send_text(json.dumps({
-                            "type": "node_graph_result",
-                            "ok": False,
-                            "error": str(exc),
-                            "graph_rev": state.nodes.graph_rev,
-                        }))
-                    except Exception:
-                        pass
+                    if ok:
+                        await ui_hub.broadcast(get_full_snapshot())
 
-            elif mtype == "set_node_param":
-                try:
-                    value = state.nodes.set_param(
-                        msg.get("id"),
-                        msg.get("key"),
-                        msg.get("value"),
-                    )
-                    updated = json.dumps({
-                        "type": "node_param",
-                        "id": msg.get("id"),
-                        "key": msg.get("key"),
-                        "value": value,
-                    })
-                    for client in list(ui_hub.clients):
-                        if client is ws:
-                            continue
-                        try:
-                            await client.send_text(updated)
-                        except Exception:
-                            pass
-                except Exception as exc:
-                    try:
-                        await ws.send_text(json.dumps({
-                            "type": "node_graph_result",
-                            "ok": False,
-                            "error": str(exc),
-                            "graph_rev": state.nodes.graph_rev,
-                        }))
-                    except Exception:
-                        pass
+                elif mtype == "set_channels":
+                    pairs = [(int(u["channel"]), int(u["value"])) for u in msg.get("updates", [])]
+                    # A fader moved during a Look fade: the desk wins that channel.
+                    state.look_player.touch([ch for ch, _val in pairs])
+                    for ch, val in pairs:
+                        state.set_manual_channel(ch, val)
 
-            elif mtype == "set_nodes_enabled":
-                try:
+                elif mtype == "release_channels":
+                    try:
+                        channels = [int(ch) for ch in msg.get("channels", [])]
+                    except (TypeError, ValueError):
+                        channels = []
+                    state.look_player.touch(channels)
+                    zeros = state.release_manual_channels(channels)
+                    if zeros:
+                        async with qlc.frame_lock:
+                            await qlc.set_channels(zeros)
+
+                elif mtype == "set_aim":
+                    # Validation lives in AimState: bad input is ignored, never fatal.
+                    before_aim = state.aim.snapshot()
+                    if state.aim.set(
+                        msg.get("mode"),
+                        msg.get("u"),
+                        msg.get("v"),
+                        aim.target_bounds(state.aim_config),
+                    ):
+                        after_aim = state.aim.snapshot()
+                        if after_aim["mode"] != before_aim["mode"]:
+                            vlog(
+                                1,
+                                f"[Aim] mode {before_aim['mode']} -> {after_aim['mode']} "
+                                f"target ({after_aim['u']:.3f}, {after_aim['v']:.3f})",
+                                "aim_mode",
+                            )
+                        elif (after_aim["u"], after_aim["v"]) != (before_aim["u"], before_aim["v"]):
+                            vlog(
+                                1,
+                                f"[Aim] target ({after_aim['u']:.3f}, {after_aim['v']:.3f})",
+                                "aim_target",
+                            )
+                    else:
+                        vlog(
+                            1,
+                            f"[Aim] rejected set_aim mode={msg.get('mode')!r} "
+                            f"u={msg.get('u')!r} v={msg.get('v')!r}",
+                            "aim_reject",
+                        )
+
+                elif mtype == "aim_calibrate":
+                    # Read-only: solve and reply, never touch the fixture or config.
+                    await ws.send_text(json.dumps(aim_calibrate_reply(msg)))
+
+                elif mtype == "set_spectrum":
                     enabled = msg.get("enabled")
-                    if not isinstance(enabled, bool):
-                        raise ValueError("enabled must be true or false")
-                    state.nodes.set_enabled(enabled)
-                except Exception as exc:
+                    if isinstance(enabled, bool):
+                        ui_hub.set_spectrum(ws, enabled)
+
+                elif mtype == "set_ml":
+                    apply_ml_settings(msg)
+                    await ui_hub.broadcast(get_full_snapshot())
+
+                elif mtype == "set_node_graph":
                     try:
+                        state.nodes.set_graph(msg.get("graph"))
                         await ws.send_text(json.dumps({
                             "type": "node_graph_result",
-                            "ok": False,
-                            "error": str(exc),
+                            "ok": True,
+                            "error": None,
                             "graph_rev": state.nodes.graph_rev,
                         }))
-                    except Exception:
-                        pass
+                        changed = json.dumps({
+                            "type": "node_graph_changed",
+                            "graph_rev": state.nodes.graph_rev,
+                        })
+                        for client in list(ui_hub.clients):
+                            if client is ws:
+                                continue
+                            try:
+                                await client.send_text(changed)
+                            except Exception:
+                                pass
+                    except Exception as exc:
+                        try:
+                            await ws.send_text(json.dumps({
+                                "type": "node_graph_result",
+                                "ok": False,
+                                "error": str(exc),
+                                "graph_rev": state.nodes.graph_rev,
+                            }))
+                        except Exception:
+                            pass
 
-            elif mtype == "node_button":
-                try:
-                    node_id = msg.get("id")
-                    down = msg.get("down")
-                    if isinstance(node_id, bool) or not isinstance(node_id, int):
-                        raise ValueError("id must be an integer")
-                    if not isinstance(down, bool):
-                        raise ValueError("down must be true or false")
-                    state.nodes.buttons[node_id] = down
-                except Exception as exc:
+                elif mtype == "set_node_param":
+                    try:
+                        value = state.nodes.set_param(
+                            msg.get("id"),
+                            msg.get("key"),
+                            msg.get("value"),
+                        )
+                        updated = json.dumps({
+                            "type": "node_param",
+                            "id": msg.get("id"),
+                            "key": msg.get("key"),
+                            "value": value,
+                        })
+                        for client in list(ui_hub.clients):
+                            if client is ws:
+                                continue
+                            try:
+                                await client.send_text(updated)
+                            except Exception:
+                                pass
+                    except Exception as exc:
+                        try:
+                            await ws.send_text(json.dumps({
+                                "type": "node_graph_result",
+                                "ok": False,
+                                "error": str(exc),
+                                "graph_rev": state.nodes.graph_rev,
+                            }))
+                        except Exception:
+                            pass
+
+                elif mtype == "set_nodes_enabled":
+                    try:
+                        enabled = msg.get("enabled")
+                        if not isinstance(enabled, bool):
+                            raise ValueError("enabled must be true or false")
+                        state.nodes.set_enabled(enabled)
+                    except Exception as exc:
+                        try:
+                            await ws.send_text(json.dumps({
+                                "type": "node_graph_result",
+                                "ok": False,
+                                "error": str(exc),
+                                "graph_rev": state.nodes.graph_rev,
+                            }))
+                        except Exception:
+                            pass
+
+                elif mtype == "node_button":
+                    try:
+                        node_id = msg.get("id")
+                        down = msg.get("down")
+                        if isinstance(node_id, bool) or not isinstance(node_id, int):
+                            raise ValueError("id must be an integer")
+                        if not isinstance(down, bool):
+                            raise ValueError("down must be true or false")
+                        state.nodes.buttons[node_id] = down
+                    except Exception as exc:
+                        try:
+                            await ws.send_text(json.dumps({
+                                "type": "node_graph_result",
+                                "ok": False,
+                                "error": str(exc),
+                                "graph_rev": state.nodes.graph_rev,
+                            }))
+                        except Exception:
+                            pass
+
+                elif mtype == "get_node_graph":
                     try:
                         await ws.send_text(json.dumps({
-                            "type": "node_graph_result",
-                            "ok": False,
-                            "error": str(exc),
+                            "type": "node_graph",
+                            "graph": state.nodes.graph,
                             "graph_rev": state.nodes.graph_rev,
                         }))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        try:
+                            await ws.send_text(json.dumps({
+                                "type": "node_graph_result",
+                                "ok": False,
+                                "error": str(exc),
+                                "graph_rev": state.nodes.graph_rev,
+                            }))
+                        except Exception:
+                            pass
 
-            elif mtype == "get_node_graph":
-                try:
+                elif mtype == "blackout":
+                    state.set_audio_enabled(False, blackout=True)
+                    univ = clamp_universe(int(msg.get("universe", 1)))
+                    count = blackout_channel_count(
+                        univ,
+                        state.fixtures,
+                        int(state.config["qlc"].get("blackout_channels", 64)),
+                    )
+                    offset = (univ - 1) * 512
+                    zeros = [(offset + i + 1, 0) for i in range(count)]
+                    async with qlc.frame_lock:
+                        zeros.extend(state.take_raw_dmx_release())
+                        state.look_player.cancel()
+                        state.chaser_player.stop()
+                        state.test_wave.start(0.0, {})
+                        state.flash.clear()
+                        state.manual_channels.clear()
+                        state.clear_white_universe(univ)
+                        await qlc.set_channels(zeros, force=True)
+                    await ui_hub.broadcast(get_full_snapshot())
+                    await blackout_universe(clamp_universe(int(msg.get("universe", 1))))
+
+                elif mtype == "all_white":
+                    # Explicit boolean: idempotent, safe with several clients.
+                    if isinstance(msg.get("on"), bool):
+                        await handle_all_white(msg["on"])
+
+                elif mtype == "test_wave":
+                    # Fire one wave by hand (no music needed) to see the effect.
+                    mode = beatwave.clean_mode(msg.get("mode", state.beat_wave))
+                    ms = beatwave.clamp_ms(msg.get("ms", state.beat_wave_ms), state.beat_wave_ms)
+                    async with qlc.frame_lock:
+                        count = start_test_wave(mode, ms, time.monotonic())
+                    await ws.send_text(json.dumps({"type": "test_wave_result", "ok": True, "mode": mode, "ms": ms, "lights": count}))
+
+                elif mtype == "set_master":
+                    try:
+                        level = float(msg.get("level"))
+                    except (TypeError, ValueError):
+                        level = None
+                    if level is not None and math.isfinite(level):
+                        state.master = max(0.0, min(1.0, level))
+                        # Other open windows pick it up from the next telemetry.
+
+                elif mtype == "set_protected_channels":
+                    accepted = await apply_protected_channel_entries(msg.get("entries"))
+                    if not accepted:
+                        await ws.send_text(json.dumps({
+                            "type": "protected_channels_result",
+                            "ok": False,
+                            "error": "Invalid protected channel entry — the saved setting was kept.",
+                        }))
+                    else:
+                        await ws.send_text(json.dumps({
+                            "type": "protected_channels_result",
+                            "ok": True,
+                            "error": None,
+                        }))
+                    await ui_hub.broadcast(get_full_snapshot())
+
+                elif mtype == "set_channel_copies":
+                    copies, error = channel_copy.validate(msg.get("copies"))
+                    if copies is None:
+                        await ws.send_text(json.dumps({
+                            "type": "channel_copies_result", "ok": False, "error": error,
+                        }))
+                        continue
+                    await apply_channel_copies(copies)
                     await ws.send_text(json.dumps({
-                        "type": "node_graph",
-                        "graph": state.nodes.graph,
-                        "graph_rev": state.nodes.graph_rev,
+                        "type": "channel_copies_result", "ok": True, "error": None,
                     }))
-                except Exception as exc:
+                    await ui_hub.broadcast(get_full_snapshot())
+
+                elif mtype == "toggle_function":
+                    fid = int(msg["id"])
+                    active = bool(msg["active"])
+                    await qlc.set_function_status(fid, active)
+                    await ui_hub.broadcast(get_full_snapshot())
+
+                elif mtype == "sync_functions":
+                    await qlc.refresh_functions()
+
+                elif mtype == "update_audio_config":
+                    if "audio_enabled" in msg:
+                        state.set_audio_enabled(bool(msg["audio_enabled"]))
+                    if "audio_mode" in msg:
+                        state.audio_mode = str(msg["audio_mode"])
+                    if "beat_sensitivity" in msg:
+                        state.beat_sensitivity = finite_float(msg["beat_sensitivity"], state.beat_sensitivity)
+                    if "attack_rate" in msg:
+                        state.attack_rate = finite_float(msg["attack_rate"], state.attack_rate)
+                    if "decay" in msg:
+                        state.decay = finite_float(msg["decay"], state.decay)
+                    if "beat_decay" in msg:
+                        state.beat_decay = finite_float(msg["beat_decay"], state.beat_decay)
+                    if "peak_hold_ms" in msg:
+                        state.peak_hold_ms = int(finite_float(msg["peak_hold_ms"], state.peak_hold_ms))
+                    if "decay_curve" in msg:
+                        state.decay_curve = str(msg["decay_curve"])
+                    if "noise_gate" in msg:
+                        state.noise_gate = finite_float(msg["noise_gate"], state.noise_gate)
+                    if "band_mode" in msg:
+                        mode = str(msg["band_mode"]).strip().lower()
+                        if mode in ("auto",) + audio_bands.BAND_MODES:
+                            state.band_mode_setting = mode
+                    if "light_delay_ms" in msg:
+                        state.light_delay_ms = clamp_light_delay(msg["light_delay_ms"])
+                    if "min_brightness" in msg:
+                        state.min_brightness = finite_float(msg["min_brightness"], state.min_brightness)
+                    if "max_brightness" in msg:
+                        state.max_brightness = finite_float(msg["max_brightness"], state.max_brightness)
+                    if "kick_boost" in msg:
+                        state.kick_boost = finite_float(msg["kick_boost"], state.kick_boost)
+                    if "beat_wave" in msg:
+                        state.beat_wave = beatwave.clean_mode(msg["beat_wave"])
+                    if "beat_wave_ms" in msg:
+                        state.beat_wave_ms = beatwave.clamp_ms(msg["beat_wave_ms"], state.beat_wave_ms)
+                    if "beam_spread" in msg:
+                        state.beam_spread = int(finite_float(msg["beam_spread"], state.beam_spread))
+                    if "trusses" in msg:
+                        state.trusses = normalize_trusses(msg["trusses"])
+                    if "fixtures" in msg:
+                        state.replace_fixtures(normalize_fixtures(msg["fixtures"], state.trusses))
+                    if isinstance(msg.get("aim"), dict):
+                        merged = dict(state.aim_config)
+                        patch = dict(msg["aim"])
+                        if isinstance(patch.get("hall"), dict):
+                            # Partial hall edits keep the other room sizes.
+                            patch["hall"] = {**state.aim_config.get("hall", {}), **patch["hall"]}
+                        merged.update(patch)
+                        state.aim_config = aim.normalize_config(merged)
+                        state.config["aim"] = copy.deepcopy(state.aim_config)
+                        # A smaller room / audience guard pulls the target in.
+                        state.aim.u, state.aim.v = aim.clamp_target(
+                            state.aim_config, state.aim.u, state.aim.v
+                        )
+                    await ui_hub.broadcast(get_full_snapshot())
+
+                elif mtype == "set_output":
                     try:
+                        new_output = dmx_output.apply_output_settings(
+                            state.config.get("output"), msg.get("output") or {}
+                        )
+                    except ValueError as exc:
                         await ws.send_text(json.dumps({
-                            "type": "node_graph_result",
-                            "ok": False,
-                            "error": str(exc),
-                            "graph_rev": state.nodes.graph_rev,
+                            "type": "output_result", "ok": False, "error": str(exc),
                         }))
-                    except Exception:
-                        pass
-
-            elif mtype == "blackout":
-                state.set_audio_enabled(False, blackout=True)
-                univ = clamp_universe(int(msg.get("universe", 1)))
-                count = blackout_channel_count(
-                    univ,
-                    state.fixtures,
-                    int(state.config["qlc"].get("blackout_channels", 64)),
-                )
-                offset = (univ - 1) * 512
-                zeros = [(offset + i + 1, 0) for i in range(count)]
-                async with qlc.frame_lock:
-                    zeros.extend(state.take_raw_dmx_release())
-                    state.manual_channels.clear()
-                    state.clear_white_universe(univ)
-                    await qlc.set_channels(zeros, force=True)
-                await ui_hub.broadcast(get_full_snapshot())
-
-            elif mtype == "all_white":
-                # Explicit boolean: idempotent, safe with several clients.
-                if isinstance(msg.get("on"), bool):
-                    await handle_all_white(msg["on"])
-
-            elif mtype == "set_protected_channels":
-                accepted = await apply_protected_channel_entries(msg.get("entries"))
-                if not accepted:
+                        continue
+                    new_output["protected_channels"] = copy.deepcopy(state.protected_channels)
+                    # A single-backend edit replaces the per-universe patch.
+                    new_output.pop("universes", None)
+                    state.config["output"] = new_output
+                    state.persist_runtime_to_config()
+                    restarting = bool(msg.get("restart")) and request_engine_restart()
                     await ws.send_text(json.dumps({
-                        "type": "protected_channels_result",
-                        "ok": False,
-                        "error": "Invalid protected channel entry — the saved setting was kept.",
-                    }))
-                else:
-                    await ws.send_text(json.dumps({
-                        "type": "protected_channels_result",
+                        "type": "output_result",
                         "ok": True,
                         "error": None,
+                        "restarting": restarting,
+                        "supervised": SUPERVISED,
                     }))
-                await ui_hub.broadcast(get_full_snapshot())
+                    await ui_hub.broadcast(get_full_snapshot())
 
-            elif mtype == "toggle_function":
-                fid = int(msg["id"])
-                active = bool(msg["active"])
-                await qlc.set_function_status(fid, active)
-                await ui_hub.broadcast(get_full_snapshot())
-
-            elif mtype == "sync_functions":
-                await qlc.refresh_functions()
-
-            elif mtype == "update_audio_config":
-                if "audio_enabled" in msg:
-                    state.set_audio_enabled(bool(msg["audio_enabled"]))
-                if "audio_mode" in msg:
-                    state.audio_mode = str(msg["audio_mode"])
-                if "beat_sensitivity" in msg:
-                    state.beat_sensitivity = finite_float(msg["beat_sensitivity"], state.beat_sensitivity)
-                if "attack_rate" in msg:
-                    state.attack_rate = finite_float(msg["attack_rate"], state.attack_rate)
-                if "decay" in msg:
-                    state.decay = finite_float(msg["decay"], state.decay)
-                if "beat_decay" in msg:
-                    state.beat_decay = finite_float(msg["beat_decay"], state.beat_decay)
-                if "peak_hold_ms" in msg:
-                    state.peak_hold_ms = int(finite_float(msg["peak_hold_ms"], state.peak_hold_ms))
-                if "decay_curve" in msg:
-                    state.decay_curve = str(msg["decay_curve"])
-                if "noise_gate" in msg:
-                    state.noise_gate = finite_float(msg["noise_gate"], state.noise_gate)
-                if "band_mode" in msg:
-                    mode = str(msg["band_mode"]).strip().lower()
-                    if mode in ("auto",) + audio_bands.BAND_MODES:
-                        state.band_mode_setting = mode
-                if "light_delay_ms" in msg:
-                    state.light_delay_ms = clamp_light_delay(msg["light_delay_ms"])
-                if "min_brightness" in msg:
-                    state.min_brightness = finite_float(msg["min_brightness"], state.min_brightness)
-                if "max_brightness" in msg:
-                    state.max_brightness = finite_float(msg["max_brightness"], state.max_brightness)
-                if "kick_boost" in msg:
-                    state.kick_boost = finite_float(msg["kick_boost"], state.kick_boost)
-                if "beam_spread" in msg:
-                    state.beam_spread = int(finite_float(msg["beam_spread"], state.beam_spread))
-                if "trusses" in msg:
-                    state.trusses = normalize_trusses(msg["trusses"])
-                if "fixtures" in msg:
-                    state.replace_fixtures(normalize_fixtures(msg["fixtures"], state.trusses))
-                if isinstance(msg.get("aim"), dict):
-                    merged = dict(state.aim_config)
-                    patch = dict(msg["aim"])
-                    if isinstance(patch.get("hall"), dict):
-                        # Partial hall edits keep the other room sizes.
-                        patch["hall"] = {**state.aim_config.get("hall", {}), **patch["hall"]}
-                    merged.update(patch)
-                    state.aim_config = aim.normalize_config(merged)
-                    state.config["aim"] = copy.deepcopy(state.aim_config)
-                    # A smaller room / audience guard pulls the target in.
-                    state.aim.u, state.aim.v = aim.clamp_target(
-                        state.aim_config, state.aim.u, state.aim.v
-                    )
-                await ui_hub.broadcast(get_full_snapshot())
-
-            elif mtype == "set_output":
-                try:
-                    new_output = dmx_output.apply_output_settings(
-                        state.config.get("output"), msg.get("output") or {}
-                    )
-                except ValueError as exc:
+                elif mtype == "set_io":
+                    try:
+                        new_output = universe_io.apply_io_settings(
+                            state.config.get("output"), msg.get("io") or {}
+                        )
+                    except ValueError as exc:
+                        await ws.send_text(json.dumps({
+                            "type": "io_result", "ok": False, "error": str(exc),
+                        }))
+                        continue
+                    new_output["protected_channels"] = copy.deepcopy(state.protected_channels)
+                    state.config["output"] = new_output
+                    if "audio_device" in msg:
+                        state.config.setdefault("audio", {})["device"] = str(msg.get("audio_device") or "").strip()[:200]
+                    state.persist_runtime_to_config()
+                    restarting = bool(msg.get("restart")) and request_engine_restart()
                     await ws.send_text(json.dumps({
-                        "type": "output_result", "ok": False, "error": str(exc),
+                        "type": "io_result",
+                        "ok": True,
+                        "error": None,
+                        "restarting": restarting,
+                        "supervised": SUPERVISED,
                     }))
-                    continue
-                new_output["protected_channels"] = copy.deepcopy(state.protected_channels)
-                state.config["output"] = new_output
-                state.persist_runtime_to_config()
-                restarting = bool(msg.get("restart")) and request_engine_restart()
-                await ws.send_text(json.dumps({
-                    "type": "output_result",
-                    "ok": True,
-                    "error": None,
-                    "restarting": restarting,
-                    "supervised": SUPERVISED,
-                }))
-                await ui_hub.broadcast(get_full_snapshot())
-
-            elif mtype == "restart_engine":
-                restarting = request_engine_restart()
-                await ws.send_text(json.dumps({
-                    "type": "output_result",
-                    "ok": restarting,
-                    "error": None if restarting else "Start the app with run.py to restart the engine from here.",
-                    "restarting": restarting,
-                    "supervised": SUPERVISED,
-                }))
-
-            elif mtype == "save_preset":
-                name = str(msg.get("name", "")).strip()
-                if name:
-                    state.presets[name] = {
-                        "audio_mode": state.audio_mode,
-                        "beat_sensitivity": state.beat_sensitivity,
-                        "attack_rate": state.attack_rate,
-                        "decay": state.decay,
-                        "beat_decay": state.beat_decay,
-                        "peak_hold_ms": state.peak_hold_ms,
-                        "decay_curve": state.decay_curve,
-                        "min_brightness": state.min_brightness,
-                        "max_brightness": state.max_brightness,
-                        "kick_boost": state.kick_boost,
-                        "beam_spread": state.beam_spread,
-                        "trusses": copy.deepcopy(state.trusses),
-                        "fixtures": copy.deepcopy(state.fixtures),
-                    }
-                    state.active_preset = name
-                    PRESETS_FILE.write_text(json.dumps(state.presets, indent=2), encoding="utf-8")
                     await ui_hub.broadcast(get_full_snapshot())
 
-            elif mtype == "load_preset":
-                name = str(msg.get("name", ""))
-                if apply_preset(name):
-                    await ui_hub.broadcast(get_full_snapshot())
+                elif mtype == "io_query":
+                    monitor = msg.get("monitor")
+                    try:
+                        monitor_u = int(monitor) if monitor is not None else None
+                    except (TypeError, ValueError):
+                        monitor_u = None
+                    await ws.send_text(json.dumps(
+                        io_state_payload(scan=bool(msg.get("scan")), monitor=monitor_u)
+                    ))
 
-            elif mtype == "delete_preset":
-                name = str(msg.get("name", ""))
-                if name in state.presets and len(state.presets) > 1:
-                    del state.presets[name]
-                    if state.active_preset == name:
-                        apply_preset(next(iter(state.presets.keys())))
-                    PRESETS_FILE.write_text(json.dumps(state.presets, indent=2), encoding="utf-8")
-                    await ui_hub.broadcast(get_full_snapshot())
+                elif mtype == "restart_engine":
+                    restarting = request_engine_restart()
+                    await ws.send_text(json.dumps({
+                        "type": "output_result",
+                        "ok": restarting,
+                        "error": None if restarting else "Start the app with run.py to restart the engine from here.",
+                        "restarting": restarting,
+                        "supervised": SUPERVISED,
+                    }))
+
+                elif mtype == "save_preset":
+                    name = str(msg.get("name", "")).strip()
+                    if name:
+                        state.presets[name] = {
+                            "audio_mode": state.audio_mode,
+                            "beat_sensitivity": state.beat_sensitivity,
+                            "attack_rate": state.attack_rate,
+                            "decay": state.decay,
+                            "beat_decay": state.beat_decay,
+                            "peak_hold_ms": state.peak_hold_ms,
+                            "decay_curve": state.decay_curve,
+                            "min_brightness": state.min_brightness,
+                            "max_brightness": state.max_brightness,
+                            "kick_boost": state.kick_boost,
+                            "beat_wave": state.beat_wave,
+                            "beat_wave_ms": state.beat_wave_ms,
+                            "beam_spread": state.beam_spread,
+                            "trusses": copy.deepcopy(state.trusses),
+                            "fixtures": copy.deepcopy(state.fixtures),
+                        }
+                        state.active_preset = name
+                        write_json_atomic(PRESETS_FILE, state.presets)
+                        await ui_hub.broadcast(get_full_snapshot())
+
+                elif mtype == "load_preset":
+                    name = str(msg.get("name", ""))
+                    if apply_preset(name):
+                        await ui_hub.broadcast(get_full_snapshot())
+
+                elif mtype in CHASER_MESSAGES:
+                    result = await handle_chaser_message(mtype, msg)
+                    await ws.send_text(json.dumps({"type": "chaser_result", "action": mtype, **result}))
+                    if result.get("ok"):
+                        await ui_hub.broadcast(get_full_snapshot())
+
+                elif mtype in ("save_look", "go_look", "update_look", "delete_look", "move_look", "release_look"):
+                    result = await handle_look_message(mtype, msg)
+                    await ws.send_text(json.dumps({"type": "look_result", "action": mtype, **result}))
+                    if result.get("ok"):
+                        await ui_hub.broadcast(get_full_snapshot())
+
+                elif mtype == "set_remote":
+                    if isinstance(msg.get("lan"), bool):
+                        result = set_remote_access(msg["lan"], bool(msg.get("new_key")))
+                        await ws.send_text(json.dumps({"type": "remote_result", "ok": True, **result}))
+                        await ui_hub.broadcast(get_full_snapshot())
+
+                elif mtype == "flash":
+                    target = str(msg.get("target") or "*")[:80]
+                    if msg.get("on") is True:
+                        state.flash[target] = time.monotonic() + FLASH_HOLD_SEC
+                    else:
+                        state.flash.pop(target, None)
+
+                elif mtype in ("tap_tempo", "set_tap_bpm", "clear_tap_tempo"):
+                    if mtype == "tap_tempo":
+                        state.tap.tap(time.monotonic())
+                    elif mtype == "set_tap_bpm":
+                        try:
+                            bpm = float(msg.get("bpm"))
+                        except (TypeError, ValueError):
+                            bpm = 0.0
+                        if not math.isfinite(bpm) or not state.tap.set_bpm(bpm, time.monotonic()):
+                            await ws.send_text(json.dumps({
+                                "type": "error",
+                                "error": f"Tempo must be {beatclock.TAP_MIN_BPM:.0f}-{beatclock.TAP_MAX_BPM:.0f} BPM",
+                            }))
+                    else:
+                        state.tap.clear()
+
+                elif mtype == "delete_preset":
+                    name = str(msg.get("name", ""))
+                    if name in state.presets and len(state.presets) > 1:
+                        del state.presets[name]
+                        if state.active_preset == name:
+                            apply_preset(next(iter(state.presets.keys())))
+                        write_json_atomic(PRESETS_FILE, state.presets)
+                        await ui_hub.broadcast(get_full_snapshot())
+            except (WebSocketDisconnect, asyncio.CancelledError):
+                raise
+            except Exception as exc:  # noqa: BLE001 - one bad message must not drop the page
+                # Before, any bad field ended the whole socket: the page blinked
+                # "Reconnecting" and lost its place. Answer and keep listening.
+                if not note_ws_message_error(ws, raw, exc):
+                    raise
+                try:
+                    await ws.send_text(json.dumps({
+                        "type": "error",
+                        "error": f"Message ignored ({type(exc).__name__}: {exc})"[:300],
+                    }))
+                except Exception:  # noqa: BLE001 - the socket may be gone
+                    raise WebSocketDisconnect()
+
 
     except WebSocketDisconnect:
         pass
@@ -4154,6 +5323,7 @@ async def dashboard_ws(ws: WebSocket):
         # client set, where every telemetry broadcast would keep hitting it.
         print(f"[WS] Client error ({type(exc).__name__}: {exc})")
     finally:
+        _ws_errors.pop(id(ws), None)
         ui_hub.disconnect(ws)
         if not ui_hub.clients:
             state.nodes.buttons.clear()

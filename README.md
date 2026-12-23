@@ -7,7 +7,8 @@ itself over Art-Net, sACN or a USB DMX dongle, with no QLC+ needed (see
 [DMX output](#dmx-output)).
 
 Features include audio-reactive looks (system audio loopback), manual faders,
-presets, moving-head aiming, and a node graph editor.
+presets, saved Looks, beat-synced chasers (Scenes tab: pick lights, a pattern
+and colours, then Make and go), moving-head aiming, and a node graph editor.
 
 ## Requirements
 
@@ -20,6 +21,14 @@ presets, moving-head aiming, and a node graph editor.
     FTDI RS-485 cable)
 - For audio-reactive mode: Windows (WASAPI loopback via the `soundcard` package).
   The app still runs without audio.
+
+## Download (Windows, no Python needed)
+
+GitHub builds `LightController.exe` from the latest code on every push:
+**Actions** tab > latest **Build exe** run > **LightController-exe** artifact.
+Tagged versions are also on the **Releases** page. See
+[packaging/README.md](packaging/README.md) for what the exe does and how to
+build it yourself.
 
 ## Setup
 
@@ -76,6 +85,9 @@ same thing with the console minimized (it uses `.venv` if there is one).
 The window has no Windows title bar: minimize, maximize and close sit at the
 right end of the app's top bar, drag the top bar to move it (double-click to
 maximize) and drag an edge to resize. The taskbar shows the app icon.
+The Stage **pop-out** button opens a second frameless window with its own
+title bar. The Simple Desk **Faders** page uses all of the window it already
+has; it does not resize or maximize the window.
 Closing the window stops the engine and web server. The window uses the
 Microsoft WebView2 runtime that ships with Windows 10/11. If pywebview or
 WebView2 is missing (some debloated Windows installs remove WebView2), it
@@ -92,6 +104,7 @@ All runtime data lives in `config/`:
 | --- | --- |
 | `config/config.json` | Server, QLC+ WebSocket URL, DMX output backend, audio settings, trusses and fixtures (universe, start address, mode) |
 | `config/presets.json` | Saved looks |
+| `config/looks.json`, `config/chasers.json` | Built-in Looks and Chasers (created on first save, git-ignored) |
 | `config/nodes.json` | Saved node graph (written by the app when you edit the Node tab) |
 
 Fixture modes: `RGB` (3 ch), `DRGBW` (5 ch), `MOVING` (7 ch), `DIMMER` (1 ch on a
@@ -232,9 +245,39 @@ beat with madmom and about 30 ms with BeatNet, which locks after about 2 s
 
 ## DMX output
 
-Pick the output in **Settings > Output** (saving restarts only the DMX engine
-when started with `run.py`), or set `output.backend` in `config/config.json`
-and restart.
+Patch outputs on the **Input/Output** tab, which works like QLC+'s: one row
+per universe (input, universe, output) plus the Global Audio row. Click a row,
+then click a device in the right-hand list (or drag it onto the row). The
+wrench lists USB dongles with their serial numbers, the eye opens a DMX
+monitor, and **P** turns on passthrough. Saving restarts only the DMX engine
+when started with `run.py`.
+
+Each universe gets its own output, so two dongles can drive two universes, or
+universe 1 can go to USB and universe 2 to an Art-Net node. The patch is saved
+as `output.universes` in `config/config.json`:
+
+```json
+"universes": [
+  { "universe": 1, "name": "FOH",  "output": { "plugin": "dmx_usb", "port": "COM3", "mode": "open" } },
+  { "universe": 2, "name": "Back", "output": { "plugin": "artnet", "ip": "2.0.0.10", "universe": 1 },
+    "input": { "plugin": "sacn", "universe": 2 }, "passthrough": true }
+]
+```
+
+- Output plugins: `none`, `qlc` (QLC+ 5 bridge; QLC+ patches its own outputs, so
+  it can't be mixed with direct outputs), `artnet` (`ip`, Art-Net `universe`
+  from 0), `sacn` (`ip` empty = multicast, `universe` from 1, `priority`),
+  `dmx_usb` (`port` empty = auto-detect, `mode` `open` = Open TX for Open DMX /
+  FTDI cables (the default), `pro` = Pro TX for DMX USB Pro). `enabled: false` turns an
+  output off without unpatching it.
+- Input plugins: `none`, `artnet`, `sacn` (DMX from a desk or another
+  controller). With `passthrough` the input is merged into the output, highest
+  value wins; without it the input only shows in the DMX monitor.
+- `audio.device` picks the speaker whose sound Global Audio captures (empty =
+  Windows default).
+
+Configs without `output.universes` still use the single `output.backend`
+below, sent to every universe (USB: only `usb.universe`).
 
 | `backend` | Sends to | Settings |
 | --- | --- | --- |

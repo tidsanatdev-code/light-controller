@@ -19,3 +19,14 @@ Thumbs.db
 # Downloaded ML model files (PANNs weights, YAMNet cache)
 models/
 .webview/
+
+# Built-in Looks the user saves (created on first save)
+config/looks.json
+config/*.unreadable-*
+
+# PyInstaller output (built by .github/workflows/build-exe.yml)
+build/
+dist/
+
+# Built-in Chasers the user makes (created on first save)
+config/chasers.json

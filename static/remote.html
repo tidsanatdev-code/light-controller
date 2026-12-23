@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#09090b">
+<title>Light Controller remote</title>
+<style>
+  :root { --bg: #09090b; --card: #131317; --border: #27272a; --text: #f4f4f5; --muted: #a1a1aa;
+    --sky: #0ea5e9; --rose: #f43f5e; --amber: #f59e0b; --emerald: #10b981; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+  body { padding: max(10px, env(safe-area-inset-top)) 12px max(16px, env(safe-area-inset-bottom)); }
+  header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  header h1 { font-size: 15px; margin: 0; flex: 1; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--rose); }
+  .dot.ok { background: var(--emerald); }
+  #status { color: var(--muted); font-size: 13px; }
+  section { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+  h2 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 0 8px; display: flex; justify-content: space-between; }
+  button { font: inherit; color: var(--text); background: #1c1c22; border: 1px solid var(--border); border-radius: 8px;
+    min-height: 54px; padding: 8px 10px; touch-action: none; user-select: none; -webkit-user-select: none; }
+  button:active { filter: brightness(1.3); }
+  button:disabled { opacity: 0.4; }
+  .row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  #blackout { background: var(--rose); border-color: var(--rose); color: #fff; font-weight: 700; }
+  #white.on, .flash.held { background: #f4f4f5; color: #09090b; border-color: #f4f4f5; }
+  #tap.on { border-color: var(--amber); color: var(--amber); }
+  .look, .chaser { text-align: left; }
+  .look.active, .chaser.active { border-color: var(--sky); box-shadow: inset 0 -3px 0 var(--sky); }
+  .look small, .chaser small { display: block; color: var(--muted); font-size: 11px; }
+  .master { display: flex; align-items: center; gap: 12px; }
+  .master input { flex: 1; height: 44px; accent-color: var(--sky); }
+  .master output { min-width: 48px; text-align: right; font-variant-numeric: tabular-nums; }
+  .empty { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+  <header>
+    <span id="dot" class="dot" aria-hidden="true"></span>
+    <h1>Light Controller</h1>
+    <span id="status">Connecting...</span>
+  </header>
+
+  <section aria-label="Master">
+    <h2>Master</h2>
+    <div class="master">
+      <input id="master" type="range" min="0" max="100" step="1" value="100" aria-label="Grand master">
+      <output id="masterText">100%</output>
+    </div>
+  </section>
+
+  <section aria-label="Live">
+    <div class="row">
+      <button id="blackout" type="button">Blackout</button>
+      <button id="white" type="button" aria-pressed="false">White</button>
+      <button id="tap" type="button">Tap</button>
+    </div>
+  </section>
+
+  <section aria-label="Flash">
+    <h2>Flash <span>hold</span></h2>
+    <div id="flashes" class="grid"></div>
+  </section>
+
+  <section aria-label="Looks">
+    <h2>Looks <button id="release" type="button" style="min-height:30px;padding:2px 10px;font-size:12px">Release</button></h2>
+    <div id="looks" class="grid"><p class="empty">No Looks yet. Save some in the Scenes tab.</p></div>
+  </section>
+
+  <section aria-label="Chasers">
+    <h2>Chasers <button id="chaserStop" type="button" style="min-height:30px;padding:2px 10px;font-size:12px">Stop</button></h2>
+    <div id="chasers" class="grid"><p class="empty">No chasers yet. Make some in the Scenes tab.</p></div>
+  </section>
+
+<script>
+  // Phone remote for the Light Controller. Same /ws as the main page.
+  const st = { trusses: [], looks: [], fixtures: [], master: 1, white: [], look: null, tap: null, chasers: [], chaser: null };
+  let ws = null;
+  let live = false;
+  let masterDrag = false;
+  let masterTimer = null;
+  let pendingMaster = 1;
+  const holds = new Map();
+  let flashKey = "";
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  function send(obj) {
+    if (ws && ws.readyState === WebSocket.OPEN && live) { ws.send(JSON.stringify(obj)); return true; }
+    return false;
+  }
+  function setStatus(ok, text) {
+    live = ok;
+    $("dot").classList.toggle("ok", ok);
+    $("status").textContent = text;
+    document.querySelectorAll("button, input").forEach((el) => { el.disabled = !ok; });
+    if (!ok) [...holds.keys()].forEach(flashStop);
+  }
+
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/ws`);
+    ws.onopen = () => setStatus(true, "Connected");
+    ws.onclose = () => { setStatus(false, "Reconnecting..."); setTimeout(connect, 1500); };
+    ws.onerror = () => {};
+    ws.onmessage = (event) => {
+      let msg;
+      try { msg = JSON.parse(event.data); } catch (_e) { return; }
+      if (msg.type === "engine_status") { setStatus(!!msg.connected, msg.connected ? "Connected" : "Engine restarting..."); return; }
+      if (msg.type === "snapshot") {
+        if (Array.isArray(msg.trusses)) st.trusses = msg.trusses;
+        if (Array.isArray(msg.fixtures)) st.fixtures = msg.fixtures;
+        if (Array.isArray(msg.looks)) st.looks = msg.looks;
+        st.look = msg.look || null;
+        if (Array.isArray(msg.chasers)) st.chasers = msg.chasers;
+        st.chaser = msg.chaser || null;
+        renderFlashes();
+        renderLooks();
+        renderChasers();
+      }
+      if (msg.type === "snapshot" || msg.type === "telemetry") {
+        if (typeof msg.master === "number") st.master = msg.master;
+        if (Array.isArray(msg.all_white)) st.white = msg.all_white;
+        if (msg.type === "telemetry") { st.look = msg.look || null; st.chaser = msg.chaser || null; st.tap = typeof msg.tap_bpm === "number" ? msg.tap_bpm : null; }
+        paint();
+      }
+    };
+  }
+
+  function paint() {
+    if (!masterDrag && !masterTimer) {
+      $("master").value = Math.round(st.master * 100);
+      $("masterText").textContent = `${Math.round(st.master * 100)}%`;
+    }
+    const white = st.white.length > 0;
+    $("white").classList.toggle("on", white);
+    $("white").setAttribute("aria-pressed", white ? "true" : "false");
+    $("tap").classList.toggle("on", st.tap !== null);
+    $("tap").textContent = st.tap !== null ? `Tap ${st.tap.toFixed(0)}` : "Tap";
+    document.querySelectorAll(".look").forEach((b) => {
+      b.classList.toggle("active", !!st.look && st.look.name === b.dataset.name);
+    });
+    document.querySelectorAll(".chaser").forEach((b) => {
+      b.classList.toggle("active", !!st.chaser && st.chaser.name === b.dataset.name);
+    });
+  }
+
+  // Master: at most ~20 messages a second while dragging; the last one always goes.
+  $("master").addEventListener("input", (e) => {
+    // Telemetry can update st.master meanwhile: send what the slider says.
+    pendingMaster = Number(e.target.value) / 100;
+    $("masterText").textContent = `${e.target.value}%`;
+    if (!masterTimer) masterTimer = setTimeout(() => { masterTimer = null; send({ type: "set_master", level: pendingMaster }); }, 50);
+  });
+  $("master").addEventListener("pointerdown", () => { masterDrag = true; });
+  ["pointerup", "pointercancel"].forEach((ev) => $("master").addEventListener(ev, () => { masterDrag = false; }));
+
+  $("blackout").addEventListener("click", () => {
+    const universes = new Set([1, 2]);
+    st.fixtures.forEach((fx) => { if (Number(fx.universe) >= 1) universes.add(Number(fx.universe)); });
+    universes.forEach((u) => send({ type: "blackout", universe: u }));
+  });
+  $("white").addEventListener("click", () => send({ type: "all_white", on: !(st.white.length > 0) }));
+  $("tap").addEventListener("pointerdown", (e) => { e.preventDefault(); send({ type: "tap_tempo" }); });
+  $("release").addEventListener("click", () => send({ type: "release_look" }));
+  $("chaserStop").addEventListener("click", () => send({ type: "stop_chaser" }));
+
+  function flashStart(target) {
+    if (holds.has(target) || !send({ type: "flash", target, on: true })) return;
+    holds.set(target, setInterval(() => send({ type: "flash", target, on: true }), 400));
+    mark(target, true);
+  }
+  function flashStop(target) {
+    if (!holds.has(target)) return;
+    clearInterval(holds.get(target));
+    holds.delete(target);
+    send({ type: "flash", target, on: false });
+    mark(target, false);
+  }
+  function mark(target, held) {
+    document.querySelectorAll(".flash").forEach((b) => { if (b.dataset.target === target) b.classList.toggle("held", held); });
+  }
+  function renderFlashes() {
+    const items = [["*", "All lights"], ...st.trusses.map((t) => [String(t.id), String(t.label || t.id)])];
+    // Every snapshot (any change on the PC) used to rebuild the buttons,
+    // which dropped the lit "held" look from a button under a finger.
+    // Rebuild only when the bars change.
+    const key = JSON.stringify(items);
+    if (key === flashKey) return;
+    flashKey = key;
+    $("flashes").innerHTML = items.map(([id, label]) =>
+      `<button type="button" class="flash" data-target="${esc(id)}">${esc(label)}</button>`).join("");
+    document.querySelectorAll(".flash").forEach((b) => {
+      const target = b.dataset.target;
+      b.addEventListener("pointerdown", (e) => { e.preventDefault(); b.setPointerCapture && b.setPointerCapture(e.pointerId); flashStart(target); });
+      ["pointerup", "pointercancel", "lostpointercapture"].forEach((ev) => b.addEventListener(ev, () => flashStop(target)));
+      b.addEventListener("contextmenu", (e) => e.preventDefault());
+    });
+    holds.forEach((_timer, target) => mark(target, true));
+    if (!live) setStatus(false, $("status").textContent);
+  }
+  function renderChasers() {
+    if (!st.chasers.length) {
+      $("chasers").innerHTML = `<p class="empty">No chasers yet. Make some in the Scenes tab.</p>`;
+      return;
+    }
+    $("chasers").innerHTML = st.chasers.map((c) =>
+      `<button type="button" class="chaser" data-name="${esc(c.name)}">${esc(c.name)}<small>${c.steps.length} steps</small></button>`).join("");
+    document.querySelectorAll(".chaser").forEach((b) => b.addEventListener("click", () => {
+      const running = st.chaser && st.chaser.name === b.dataset.name;
+      send(running ? { type: "stop_chaser" } : { type: "go_chaser", name: b.dataset.name });
+    }));
+    paint();
+  }
+
+  function renderLooks() {
+    if (!st.looks.length) {
+      $("looks").innerHTML = `<p class="empty">No Looks yet. Save some in the Scenes tab.</p>`;
+      return;
+    }
+    $("looks").innerHTML = st.looks.map((l) =>
+      `<button type="button" class="look" data-name="${esc(l.name)}">${esc(l.name)}<small>${(l.fade_ms / 1000).toFixed(1)} s fade</small></button>`).join("");
+    document.querySelectorAll(".look").forEach((b) => b.addEventListener("click", () => send({ type: "go_look", name: b.dataset.name })));
+    paint();
+  }
+  // A phone that locks its screen mid-flash must not leave the flash on.
+  document.addEventListener("visibilitychange", () => { if (document.hidden) [...holds.keys()].forEach(flashStop); });
+  window.addEventListener("blur", () => [...holds.keys()].forEach(flashStop));
+
+  setStatus(false, "Connecting...");
+  connect();
+</script>
+</body>
+</html>

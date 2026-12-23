@@ -1,0 +1,43 @@
+# Runs the whole test suite on every push and pull request, so a change that
+# breaks a test is seen before it is merged.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows is where the app runs at the hall; Linux is the quick check.
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install Python packages
+        # soundcard and pywebview are optional at runtime (audio shows N/A,
+        # --window falls back to the browser); the tests do not need them.
+        shell: bash
+        run: |
+          grep -vE '^(soundcard|pywebview)\b' requirements.txt > /tmp/requirements-ci.txt
+          python -m pip install --upgrade pip
+          python -m pip install -r /tmp/requirements-ci.txt
+      - name: Python tests
+        run: python -m unittest
+      - name: Client tests
+        shell: bash
+        run: |
+          status=0
+          for f in tests/js/test_client_*.js; do
+            node "$f" > /tmp/out.txt 2>&1 || { echo "::error::$f failed"; cat /tmp/out.txt; status=1; }
+          done
+          exit $status

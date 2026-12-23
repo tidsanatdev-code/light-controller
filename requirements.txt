@@ -10,6 +10,8 @@ pyserial
 # Lowest-latency band filters (audio.band_mode auto/iir); without it the app
 # falls back to FFT band analysis
 scipy
+# Phone remote QR code in Settings > Connection (pure Python, no build)
+segno
 # Optional: `python run.py --window` shows the UI in its own app window
 # (uses the WebView2 runtime on Windows). Without it, --window falls back
 # to the default browser.

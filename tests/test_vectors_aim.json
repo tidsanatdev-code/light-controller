@@ -6,7 +6,21 @@
     "glide_sec": 0.1,
     "max_speed_deg_s": 300.0,
     "release_sec": 1.0,
-    "follow_hold": true
+    "follow_hold": true,
+    "target_height_m": 0.0,
+    "spread": "same",
+    "hall": {
+      "enabled": false,
+      "width_m": 16.0,
+      "front_m": 3.0,
+      "audience_m": 14.0,
+      "stage_height_m": 1.0,
+      "podium_x_m": -5.5,
+      "podium_z_m": 1.5,
+      "podium_height_m": 1.4,
+      "podium_radius_m": 0.6,
+      "guard_audience": false
+    }
   },
   "vectors": [
     {
@@ -42,7 +56,21 @@
         "glide_sec": 0.1,
         "max_speed_deg_s": 300.0,
         "release_sec": 1.0,
-        "follow_hold": true
+        "follow_hold": true,
+        "target_height_m": 0.0,
+        "spread": "same",
+        "hall": {
+          "enabled": false,
+          "width_m": 16.0,
+          "front_m": 3.0,
+          "audience_m": 14.0,
+          "stage_height_m": 1.0,
+          "podium_x_m": -5.5,
+          "podium_z_m": 1.5,
+          "podium_height_m": 1.4,
+          "podium_radius_m": 0.6,
+          "guard_audience": false
+        }
       },
       "height_m": 4.5,
       "pan_byte": 140.54460750028684,
@@ -88,7 +116,21 @@
         "glide_sec": 0.1,
         "max_speed_deg_s": 300.0,
         "release_sec": 1.0,
-        "follow_hold": true
+        "follow_hold": true,
+        "target_height_m": 0.0,
+        "spread": "same",
+        "hall": {
+          "enabled": false,
+          "width_m": 16.0,
+          "front_m": 3.0,
+          "audience_m": 14.0,
+          "stage_height_m": 1.0,
+          "podium_x_m": -5.5,
+          "podium_z_m": 1.5,
+          "podium_height_m": 1.4,
+          "podium_radius_m": 0.6,
+          "guard_audience": false
+        }
       },
       "height_m": 3.0,
       "pan_byte": 213.0,
@@ -134,7 +176,21 @@
         "glide_sec": 0.1,
         "max_speed_deg_s": 300.0,
         "release_sec": 1.0,
-        "follow_hold": true
+        "follow_hold": true,
+        "target_height_m": 0.0,
+        "spread": "same",
+        "hall": {
+          "enabled": false,
+          "width_m": 16.0,
+          "front_m": 3.0,
+          "audience_m": 14.0,
+          "stage_height_m": 1.0,
+          "podium_x_m": -5.5,
+          "podium_z_m": 1.5,
+          "podium_height_m": 1.4,
+          "podium_radius_m": 0.6,
+          "guard_audience": false
+        }
       },
       "height_m": 9.0,
       "pan_byte": 100.79992452657302,
@@ -180,7 +236,21 @@
         "glide_sec": 0.1,
         "max_speed_deg_s": 300.0,
         "release_sec": 1.0,
-        "follow_hold": true
+        "follow_hold": true,
+        "target_height_m": 0.0,
+        "spread": "same",
+        "hall": {
+          "enabled": false,
+          "width_m": 16.0,
+          "front_m": 3.0,
+          "audience_m": 14.0,
+          "stage_height_m": 1.0,
+          "podium_x_m": -5.5,
+          "podium_z_m": 1.5,
+          "podium_height_m": 1.4,
+          "podium_radius_m": 0.6,
+          "guard_audience": false
+        }
       },
       "height_m": 0.5,
       "pan_byte": 110.38424664650783,
@@ -226,7 +296,21 @@
         "glide_sec": 0.1,
         "max_speed_deg_s": 300.0,
         "release_sec": 1.0,
-        "follow_hold": true
+        "follow_hold": true,
+        "target_height_m": 0.0,
+        "spread": "same",
+        "hall": {
+          "enabled": false,
+          "width_m": 16.0,
+          "front_m": 3.0,
+          "audience_m": 14.0,
+          "stage_height_m": 1.0,
+          "podium_x_m": -5.5,
+          "podium_z_m": 1.5,
+          "podium_height_m": 1.4,
+          "podium_radius_m": 0.6,
+          "guard_audience": false
+        }
       },
       "height_m": 4.5,
       "pan_byte": 157.36111426325007,
@@ -272,7 +356,21 @@
         "glide_sec": 0.1,
         "max_speed_deg_s": 300.0,
         "release_sec": 1.0,
-        "follow_hold": true
+        "follow_hold": true,
+        "target_height_m": 0.0,
+        "spread": "same",
+        "hall": {
+          "enabled": false,
+          "width_m": 16.0,
+          "front_m": 3.0,
+          "audience_m": 14.0,
+          "stage_height_m": 1.0,
+          "podium_x_m": -5.5,
+          "podium_z_m": 1.5,
+          "podium_height_m": 1.4,
+          "podium_radius_m": 0.6,
+          "guard_audience": false
+        }
       },
       "height_m": 3.0,
       "pan_byte": 132.35618372683095,
@@ -319,7 +417,21 @@
         "glide_sec": 0.1,
         "max_speed_deg_s": 300.0,
         "release_sec": 1.0,
-        "follow_hold": true
+        "follow_hold": true,
+        "target_height_m": 0.0,
+        "spread": "same",
+        "hall": {
+          "enabled": false,
+          "width_m": 16.0,
+          "front_m": 3.0,
+          "audience_m": 14.0,
+          "stage_height_m": 1.0,
+          "podium_x_m": -5.5,
+          "podium_z_m": 1.5,
+          "podium_height_m": 1.4,
+          "podium_radius_m": 0.6,
+          "guard_audience": false
+        }
       },
       "height_m": 3.2,
       "pan_byte": 148.50746340915424,
@@ -365,14 +477,28 @@
         "glide_sec": 0.1,
         "max_speed_deg_s": 300.0,
         "release_sec": 1.0,
-        "follow_hold": true
+        "follow_hold": true,
+        "target_height_m": 0.0,
+        "spread": "same",
+        "hall": {
+          "enabled": false,
+          "width_m": 16.0,
+          "front_m": 3.0,
+          "audience_m": 14.0,
+          "stage_height_m": 1.0,
+          "podium_x_m": -5.5,
+          "podium_z_m": 1.5,
+          "podium_height_m": 1.4,
+          "podium_radius_m": 0.6,
+          "guard_audience": false
+        }
       },
       "height_m": 4.5,
-      "pan_byte": 115.7853315138998,
+      "pan_byte": 115.78533151389982,
       "tilt_byte": 192.99718243838203,
       "expected": {
-        "u": 0.4,
-        "v": 0.6999999999999996,
+        "u": 0.40000000000000024,
+        "v": 0.6999999999999998,
         "range_m": 3.6674241641784477,
         "throw_m": 5.805170109479996,
         "hit": true
@@ -411,7 +537,21 @@
         "glide_sec": 0.1,
         "max_speed_deg_s": 300.0,
         "release_sec": 1.0,
-        "follow_hold": true
+        "follow_hold": true,
+        "target_height_m": 0.0,
+        "spread": "same",
+        "hall": {
+          "enabled": false,
+          "width_m": 16.0,
+          "front_m": 3.0,
+          "audience_m": 14.0,
+          "stage_height_m": 1.0,
+          "podium_x_m": -5.5,
+          "podium_z_m": 1.5,
+          "podium_height_m": 1.4,
+          "podium_radius_m": 0.6,
+          "guard_audience": false
+        }
       },
       "height_m": 3.0,
       "pan_byte": 160.0,
@@ -457,7 +597,21 @@
         "glide_sec": 0.1,
         "max_speed_deg_s": 300.0,
         "release_sec": 1.0,
-        "follow_hold": true
+        "follow_hold": true,
+        "target_height_m": 0.0,
+        "spread": "same",
+        "hall": {
+          "enabled": false,
+          "width_m": 16.0,
+          "front_m": 3.0,
+          "audience_m": 14.0,
+          "stage_height_m": 1.0,
+          "podium_x_m": -5.5,
+          "podium_z_m": 1.5,
+          "podium_height_m": 1.4,
+          "podium_radius_m": 0.6,
+          "guard_audience": false
+        }
       },
       "height_m": 3.0,
       "pan_byte": 90.0,
